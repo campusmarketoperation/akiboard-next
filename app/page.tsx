@@ -103,7 +103,7 @@ export default function Home() {
     <div style={{fontFamily:'sans-serif',background:'#f5f4f0',minHeight:'100vh'}}>
       <header style={{background:'#fff',borderBottom:'1px solid rgba(0,0,0,0.08)',padding:'0 20px',position:'sticky',top:0,zIndex:100}}>
         <div style={{maxWidth:540,margin:'0 auto',display:'flex',alignItems:'center',justifyContent:'space-between',height:56}}>
-          <span style={{fontSize:20,fontWeight:800,color:'#f97316'}}>AkiBoard</span>
+          <h1 style={{fontSize:20,fontWeight:800,color:'#f97316',margin:0}}>AkiBoard</h1>
           <div style={{display:'flex',gap:8,alignItems:'center'}}>
             {gpsStatus === 'idle' && (
               <button onClick={getLocation} style={{fontSize:12,color:'#f97316',border:'1px solid #f97316',padding:'5px 12px',borderRadius:20,background:'none',cursor:'pointer'}}>📍 近い順</button>
@@ -198,6 +198,16 @@ export default function Home() {
             </div>
           ))}
         </div>
+
+        <section style={{marginTop:40,padding:'20px 4px',borderTop:'1px solid rgba(0,0,0,0.08)',color:'#666',fontSize:13,lineHeight:1.8}}>
+          <h2 style={{fontSize:15,fontWeight:700,color:'#333',margin:'0 0 6px'}}>AkiBoardについて</h2>
+          <p style={{margin:'0 0 8px'}}>AkiBoard（アキボード）は、梅田周辺の居酒屋・バー・ラーメン店などが「いま空いている席」をその場で出しているサービスです。予約なしで入れるお店を、近い順に探せます。会員登録はいりません。</p>
+          <p style={{margin:0}}>
+            <a href="https://www.officialaxia.com/akiboard/" style={{color:'#f97316'}}>お店の方へ（掲載について）</a>
+            <span style={{margin:'0 8px',color:'#ccc'}}>|</span>
+            <a href="https://www.officialaxia.com/" style={{color:'#888'}}>運営：AXIA</a>
+          </p>
+        </section>
       </div>
     </div>
   )
