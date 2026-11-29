@@ -56,6 +56,33 @@ export const metadata: Metadata = {
   // verification: { google: "ここに確認用コードを貼る" },
 };
 
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      name: "AkiBoard",
+      alternateName: "アキボード",
+      url: siteUrl,
+      inLanguage: "ja",
+    },
+    {
+      "@type": "WebApplication",
+      name: "AkiBoard",
+      url: siteUrl,
+      applicationCategory: "LifestyleApplication",
+      operatingSystem: "Web",
+      description: siteDescription,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "JPY" },
+      publisher: {
+        "@type": "Organization",
+        name: "AXIA",
+        url: "https://www.officialaxia.com/",
+      },
+    },
+  ],
+};
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -66,7 +93,15 @@ export default function RootLayout({
       lang="ja"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+          }}
+        />
+        {children}
+      </body>
     </html>
   );
 }
