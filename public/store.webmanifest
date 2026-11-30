@@ -1,0 +1,13 @@
+{
+  "name": "AkiBoard 店舗管理",
+  "short_name": "AkiBoard店舗",
+  "start_url": "/store",
+  "scope": "/store",
+  "display": "standalone",
+  "background_color": "#f5f4f0",
+  "theme_color": "#f97316",
+  "icons": [
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/apple-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

@@ -10,6 +10,18 @@ const GENRES: [string, string][] = [['izakaya','居酒屋'],['bar','バー'],['r
 const AREA_SUGGESTIONS = ['梅田','北新地','中崎町','福島','天満','難波','心斎橋']
 const FROM_TIMES = ['11:00','12:00','13:00','14:00','15:00','16:00','17:00','17:30','18:00','18:30','19:00','19:30','20:00','20:30','21:00','21:30','22:00','22:30','23:00','24:00']
 const TO_TIMES = ['14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00','22:30','23:00','23:30','24:00','25:00','26:00','27:00','28:00','29:00']
+const TABLE_ROWS: [string, string, string][] = [['t2','2名席','卓'],['t4','4名席','卓'],['t6','6名以上','卓'],['tc','カウンター','席']]
+type Tables = { t2: number; t4: number; t6: number; tc: number }
+const EMPTY_TABLES: Tables = { t2: 0, t4: 0, t6: 0, tc: 0 }
+// 残りの席数から「余裕あり／空きあり／残りわずか」を自動で決める（カウンターは2席で1卓と数える）
+function statusFromTables(t: Tables): 'open' | 'some' | 'few' {
+  const n = (t.t2 || 0) + (t.t4 || 0) + (t.t6 || 0) + Math.ceil((t.tc || 0) / 2)
+  return n >= 4 ? 'open' : n >= 2 ? 'some' : 'few'
+}
+const STATUS_TEXT: Record<string, string> = { open: '◎ 余裕あり', some: '○ 空きあり', few: '△ 残りわずか' }
+function tablesSummary(t: Tables) {
+  return TABLE_ROWS.filter(([k]) => (t as any)[k] > 0).map(([k, l, u]) => `${l}${(t as any)[k]}${u}`).join('・')
+}
 function timeLabel(t: string) {
   const [h, m] = t.split(':').map(Number)
   return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
@@ -27,6 +39,9 @@ export default function StorePage() {
   const [tab, setTab] = useState<'publish'|'register'>('publish')
   const [timerMin, setTimerMin] = useState(60)
   const [publishing, setPublishing] = useState(false)
+  const [lastValues, setLastValues] = useState<{ tables: Tables; fromTime: string; toTime: string; memo: string } | null>(null)
+  const [undoRow, setUndoRow] = useState<any>(null)
+  const [showHomeTip, setShowHomeTip] = useState(false)
   const [publishErr, setPublishErr] = useState('')
 
   // ログインフォーム（Supabase Auth：メールアドレス＋パスワード）
@@ -72,6 +87,13 @@ export default function StorePage() {
   }, [])
 
   useEffect(() => {
+    try {
+      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone
+      if (!standalone && !localStorage.getItem('akiboard_home_tip')) setShowHomeTip(true)
+    } catch {}
+  }, [])
+
+  useEffect(() => {
     if (!liveStatus) return
     const interval = setInterval(() => {
       const remaining = Math.ceil((new Date(liveStatus.expires_at).getTime() - Date.now()) / 60000)
@@ -104,10 +126,14 @@ export default function StorePage() {
       .limit(1)
     const last = data && data[0]
     if (!last) return
-    if (last.tables) setTables({ t2: 0, t4: 0, t6: 0, tc: 0, ...last.tables })
+    const t: Tables = { ...EMPTY_TABLES, ...(last.tables || {}) }
+    setTables(t)
     if (last.from_time) setFromTime(last.from_time)
     if (last.to_time) setToTime(last.to_time)
     setMemo(last.memo || '')
+    if (Object.values(t).some(v => v > 0)) {
+      setLastValues({ tables: t, fromTime: last.from_time || fromTime, toTime: last.to_time || toTime, memo: last.memo || '' })
+    }
   }
 
   function generateCode() {
@@ -221,12 +247,18 @@ export default function StorePage() {
     setScreen('login')
   }
 
-  async function publish() {
+  function freshFields() {
+    const fields: Record<string, any> = { expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+    if (liveStatus && 'full_reports' in liveStatus) fields.full_reports = 0
+    return fields
+  }
+
+  async function publish(v?: { tables: Tables; fromTime: string; toTime: string; memo: string }) {
     if (!session || publishing) return
-    if (Object.values(tables).every(v => v === 0)) { setPublishErr('空いている席を1つ以上入れてください'); return }
+    const t = v ? v.tables : tables
+    if (Object.values(t).every(n => n === 0)) { setPublishErr('空いている席を1つ以上入れてください'); return }
     setPublishing(true)
     setPublishErr('')
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const { data, error } = await supabase.from('live_statuses').insert({
       store_code: session.code,
       store_name: session.name,
@@ -236,37 +268,60 @@ export default function StorePage() {
       lat: session.lat || null,
       lng: session.lng || null,
       photo_url: session.storePhotoUrl || null,
-      tables, from_time: fromTime, to_time: toTime, memo,
-      status: 'open', expires_at: expiresAt
+      tables: t,
+      from_time: v ? v.fromTime : fromTime,
+      to_time: v ? v.toTime : toTime,
+      memo: v ? v.memo : memo,
+      status: statusFromTables(t),
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     }).select().single()
     setPublishing(false)
-    if (!error && data) setLiveStatus(data)
-    else setPublishErr('公開できませんでした。通信状況を確認して、もう一度押してください')
+    if (!error && data) {
+      setLiveStatus(data)
+      setUndoRow(null)
+      setLastValues({ tables: t, fromTime: v ? v.fromTime : fromTime, toTime: v ? v.toTime : toTime, memo: v ? v.memo : memo })
+    } else setPublishErr('公開できませんでした。通信状況を確認して、もう一度押してください')
   }
 
-  async function updateStatus(status: string) {
+  // 公開中に席が埋まったら −、増えたら ＋。0になったら自動で公開をやめる
+  async function adjustLive(key: string, d: number) {
     if (!liveStatus) return
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const cur: Tables = { ...EMPTY_TABLES, ...(liveStatus.tables || {}) }
+    const next = { ...cur, [key]: Math.max(0, Math.min(20, (cur as any)[key] + d)) } as Tables
+    if (Object.values(next).every(n => n === 0)) { await closeLive(); return }
+    setLiveStatus({ ...liveStatus, tables: next, status: statusFromTables(next) })
     const { data } = await supabase.from('live_statuses')
-      .update({ status, expires_at: expiresAt, ...('full_reports' in liveStatus ? { full_reports: 0 } : {}) })
+      .update({ tables: next, status: statusFromTables(next), ...freshFields() })
       .eq('id', liveStatus.id).select().single()
     if (data) setLiveStatus(data)
-    if (status === 'closed') setTimeout(() => setLiveStatus(null), 800)
   }
 
   async function extendTimer() {
     if (!liveStatus) return
-    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const { data } = await supabase.from('live_statuses')
-      .update({ expires_at: expiresAt, ...('full_reports' in liveStatus ? { full_reports: 0 } : {}) })
+      .update(freshFields())
       .eq('id', liveStatus.id).select().single()
     if (data) setLiveStatus(data)
   }
 
-  async function unpublish() {
+  async function closeLive() {
     if (!liveStatus) return
-    await supabase.from('live_statuses').update({ status: 'closed' }).eq('id', liveStatus.id)
+    const prev = liveStatus
     setLiveStatus(null)
+    setUndoRow(prev)
+    setTimeout(() => setUndoRow((u: any) => (u && u.id === prev.id ? null : u)), 8000)
+    await supabase.from('live_statuses').update({ status: 'closed' }).eq('id', prev.id)
+  }
+
+  async function undoClose() {
+    if (!undoRow) return
+    const prev = undoRow
+    setUndoRow(null)
+    const t: Tables = { ...EMPTY_TABLES, ...(prev.tables || {}) }
+    const fields: Record<string, any> = { status: statusFromTables(t), expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+    if ('full_reports' in prev) fields.full_reports = 0
+    const { data } = await supabase.from('live_statuses').update(fields).eq('id', prev.id).select().single()
+    if (data) setLiveStatus(data)
   }
 
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -322,6 +377,16 @@ export default function StorePage() {
   function changeTable(key: string, d: number) {
     setTables(prev => ({ ...prev, [key]: Math.max(0, Math.min(20, (prev as any)[key] + d)) }))
   }
+
+  const counter = (k: string, l: string, u: string, val: number, onMinus: () => void, onPlus: () => void) => (
+    <div key={k} style={{display:'flex',alignItems:'center',gap:12,padding:'8px 0',borderBottom:'1px solid rgba(0,0,0,0.05)'}}>
+      <span style={{fontSize:15,fontWeight:600,flex:1}}>{l}</span>
+      <button onClick={onMinus} aria-label={`${l}を1つ減らす`} style={{width:52,height:52,borderRadius:14,border:'1px solid rgba(0,0,0,0.1)',background:'#f5f4f0',fontSize:26,cursor:'pointer',touchAction:'manipulation'}}>−</button>
+      <span style={{fontSize:26,fontWeight:800,color:val>0?'#f97316':'#ccc',minWidth:40,textAlign:'center'}}>{val}</span>
+      <button onClick={onPlus} aria-label={`${l}を1つ増やす`} style={{width:52,height:52,borderRadius:14,border:'1px solid rgba(0,0,0,0.1)',background:'#f5f4f0',fontSize:26,cursor:'pointer',touchAction:'manipulation'}}>+</button>
+      <span style={{fontSize:13,color:'#888',width:18}}>{u}</span>
+    </div>
+  )
 
   if (screen === 'loading') return (
     <div style={{display:'flex',alignItems:'center',justifyContent:'center',minHeight:'100vh',background:'#f5f4f0',color:'#888',fontSize:13}}>読み込み中...</div>
@@ -426,67 +491,73 @@ export default function StorePage() {
       <div style={{maxWidth:540,margin:'0 auto',padding:20}}>
         {tab === 'publish' && (
           <>
+            {showHomeTip && (
+              <div style={{background:'#fff7ed',border:'1px solid #fed7aa',borderRadius:14,padding:'12px 14px',marginBottom:14,fontSize:12,color:'#9a3412',lineHeight:1.7,position:'relative'}}>
+                <b>ホーム画面に追加しておくと、次からすぐ開けます。</b><br/>
+                iPhone：下の共有ボタン →「ホーム画面に追加」　Android：右上の︙ →「ホーム画面に追加」
+                <button onClick={()=>{setShowHomeTip(false);try{localStorage.setItem('akiboard_home_tip','1')}catch{}}} aria-label="閉じる" style={{position:'absolute',top:6,right:8,background:'none',border:'none',fontSize:16,color:'#9a3412',cursor:'pointer'}}>×</button>
+              </div>
+            )}
+
             {liveStatus ? (
               <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',marginBottom:16}}>
                 <div style={{background:'#f0fdf4',padding:'12px 18px',display:'flex',alignItems:'center',justifyContent:'space-between'}}>
-                  <div style={{display:'flex',alignItems:'center',gap:8,fontSize:14,fontWeight:700,color:'#15803d'}}>
-                    <div style={{width:8,height:8,borderRadius:'50%',background:'#22c55e'}}/>公開中
+                  <div style={{display:'flex',alignItems:'center',gap:8,fontSize:15,fontWeight:700,color:'#15803d'}}>
+                    <div style={{width:9,height:9,borderRadius:'50%',background:'#22c55e'}}/>公開中
+                    <span style={{fontSize:13,fontWeight:600,color:'#16a34a'}}>{STATUS_TEXT[liveStatus.status] || ''}</span>
                   </div>
                   <span style={{fontSize:12,fontWeight:600,color:timerMin<=15?'#dc2626':'#16a34a',background:timerMin<=15?'#fef2f2':'#dcfce7',padding:'4px 10px',borderRadius:20}}>あと{timerMin}分</span>
                 </div>
-                <div style={{padding:'16px 18px',display:'flex',flexDirection:'column',gap:10}}>
+                <div style={{padding:'14px 18px 18px'}}>
                   {(liveStatus.full_reports ?? 0) > 0 && (
-                    <div style={{background:'#fef2f2',border:'1px solid #fecaca',borderRadius:10,padding:'10px 12px',fontSize:13,color:'#b91c1c',lineHeight:1.7}}>
-                      お客さんから「行ったら満席だった」という報告が{liveStatus.full_reports}件ありました。埋まっていたら「公開を取り消す」を、まだ空いていれば「まだ空いてます」を押してください。2件になると自動で非表示になります。
+                    <div style={{background:'#fef2f2',border:'1px solid #fecaca',borderRadius:10,padding:'10px 12px',fontSize:13,color:'#b91c1c',lineHeight:1.7,marginBottom:12}}>
+                      お客さんから「行ったら満席だった」という報告が{liveStatus.full_reports}件ありました。埋まっていたら席を−で減らすか「公開をやめる」を、まだ空いていれば「まだ空いてます」を押してください。2件になると自動で非表示になります。
                     </div>
                   )}
-                  <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
-                    {([['open','◎ 余裕あり'],['some','○ 空きあり'],['few','△ 残りわずか'],['closed','× 本日終了']] as [string,string][]).map(([s,l]) => (
-                      <button key={s} onClick={()=>updateStatus(s)}
-                        style={{padding:'13px 8px',borderRadius:12,border:`1.5px solid ${liveStatus.status===s?'#86efac':'rgba(0,0,0,0.08)'}`,background:liveStatus.status===s?'#f0fdf4':'#f5f4f0',fontSize:13,fontWeight:500,cursor:'pointer',color:liveStatus.status===s?'#16a34a':'#888'}}>
-                        {l}
-                      </button>
-                    ))}
-                  </div>
-                  <button onClick={extendTimer} style={{width:'100%',padding:13,background:'#f0fdf4',color:'#16a34a',border:'1.5px solid #86efac',borderRadius:10,fontSize:14,fontWeight:700,cursor:'pointer'}}>✓ まだ空いてます（1時間延長）</button>
-                  <button onClick={unpublish} style={{width:'100%',padding:10,background:'none',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:13,color:'#888',cursor:'pointer'}}>公開を取り消す</button>
+                  <div style={{fontSize:12,color:'#888',marginBottom:4}}>残りの空き　席が埋まったら − を押してください（0になると自動で公開をやめます）</div>
+                  {TABLE_ROWS.map(([k,l,u]) => counter(k, l, u, (liveStatus.tables || {})[k] || 0, () => adjustLive(k,-1), () => adjustLive(k,1)))}
+                  <button onClick={extendTimer} style={{width:'100%',marginTop:14,padding:15,background:'#f0fdf4',color:'#16a34a',border:'1.5px solid #86efac',borderRadius:12,fontSize:15,fontWeight:700,cursor:'pointer'}}>まだ空いてます（1時間延長）</button>
+                  <button onClick={closeLive} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.1)',borderRadius:12,fontSize:14,color:'#666',cursor:'pointer'}}>全部埋まった・公開をやめる</button>
                 </div>
               </div>
             ) : (
-              <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:20,marginBottom:14}}>
-                <div style={{fontSize:11,fontWeight:500,color:'#888',textTransform:'uppercase',letterSpacing:'0.08em',marginBottom:14}}>今夜の空き状況</div>
-                <div style={{marginBottom:14}}>
-                  <label style={{fontSize:12,color:'#888',display:'block',marginBottom:8}}>席の種類と卓数</label>
-                  {([['t2','2名席','卓'],['t4','4名席','卓'],['t6','6名以上','卓'],['tc','カウンター','席']] as [string,string,string][]).map(([k,l,u]) => (
-                    <div key={k} style={{display:'flex',alignItems:'center',gap:10,marginBottom:10}}>
-                      <span style={{fontSize:13,fontWeight:500,minWidth:90}}>{l}</span>
-                      <button onClick={()=>changeTable(k,-1)} style={{width:34,height:34,borderRadius:8,border:'1px solid rgba(0,0,0,0.08)',background:'#f5f4f0',fontSize:18,cursor:'pointer'}}>−</button>
-                      <span style={{fontSize:22,fontWeight:700,color:'#f97316',minWidth:32,textAlign:'center'}}>{(tables as any)[k]}</span>
-                      <button onClick={()=>changeTable(k,1)} style={{width:34,height:34,borderRadius:8,border:'1px solid rgba(0,0,0,0.08)',background:'#f5f4f0',fontSize:18,cursor:'pointer'}}>+</button>
-                      <span style={{fontSize:13,color:'#888'}}>{u}</span>
-                    </div>
-                  ))}
-                </div>
-                <div style={{marginBottom:14}}>
-                  <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>受付時間</label>
-                  <div style={{display:'flex',gap:8,alignItems:'center'}}>
-                    <select value={fromTime} onChange={e=>setFromTime(e.target.value)} style={{flex:1,padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14}}>
-                      {FROM_TIMES.map(t=><option key={t} value={t}>{timeLabel(t)}</option>)}
-                    </select>
-                    <span style={{color:'#888'}}>〜</span>
-                    <select value={toTime} onChange={e=>setToTime(e.target.value)} style={{flex:1,padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14}}>
-                      {TO_TIMES.map(t=><option key={t} value={t}>{timeLabel(t)}</option>)}
-                    </select>
+              <>
+                {lastValues && (
+                  <div style={{background:'#fff',borderRadius:18,border:'1.5px solid #fdba74',padding:18,marginBottom:14}}>
+                    <div style={{fontSize:12,color:'#888',marginBottom:6}}>前回と同じ内容</div>
+                    <div style={{fontSize:15,fontWeight:700,marginBottom:2}}>{tablesSummary(lastValues.tables)}</div>
+                    <div style={{fontSize:13,color:'#666',marginBottom:14}}>{timeLabel(lastValues.fromTime)}〜{timeLabel(lastValues.toTime)} 受付{lastValues.memo ? `／${lastValues.memo}` : ''}</div>
+                    <button onClick={()=>publish(lastValues)} disabled={publishing} style={{width:'100%',padding:18,background:publishing?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:16,fontSize:17,fontWeight:800,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : '前回と同じで公開する'}</button>
                   </div>
+                )}
+                <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:18,marginBottom:14}}>
+                  <div style={{fontSize:13,fontWeight:700,color:'#555',marginBottom:6}}>{lastValues ? '内容を変えて出す' : '今の空きを出す'}</div>
+                  {TABLE_ROWS.map(([k,l,u]) => counter(k, l, u, (tables as any)[k], () => changeTable(k,-1), () => changeTable(k,1)))}
+                  <details style={{marginTop:12}}>
+                    <summary style={{fontSize:13,color:'#666',cursor:'pointer',padding:'6px 0'}}>受付時間・メモ（{timeLabel(fromTime)}〜{timeLabel(toTime)}{memo ? '・メモあり' : ''}）</summary>
+                    <div style={{display:'flex',gap:8,alignItems:'center',margin:'10px 0 12px'}}>
+                      <select value={fromTime} onChange={e=>setFromTime(e.target.value)} style={{flex:1,padding:'12px 13px',border:'1px solid rgba(0,0,0,0.1)',borderRadius:10,fontSize:15}}>
+                        {FROM_TIMES.map(t=><option key={t} value={t}>{timeLabel(t)}</option>)}
+                      </select>
+                      <span style={{color:'#888'}}>〜</span>
+                      <select value={toTime} onChange={e=>setToTime(e.target.value)} style={{flex:1,padding:'12px 13px',border:'1px solid rgba(0,0,0,0.1)',borderRadius:10,fontSize:15}}>
+                        {TO_TIMES.map(t=><option key={t} value={t}>{timeLabel(t)}</option>)}
+                      </select>
+                    </div>
+                    <textarea value={memo} onChange={e=>setMemo(e.target.value)} placeholder="ひとことメモ（例：個室あり・飲み放題プランあり）"
+                      style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.1)',borderRadius:10,fontSize:15,minHeight:64,resize:'vertical',boxSizing:'border-box'}}/>
+                  </details>
+                  <button onClick={()=>publish()} disabled={publishing} style={{width:'100%',marginTop:14,padding:17,background:publishing?'#ccc':(lastValues?'#1a1a1a':'#f97316'),color:'#fff',border:'none',borderRadius:16,fontSize:16,fontWeight:700,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : 'この内容で公開する'}</button>
+                  <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:8}}>公開から1時間たつと自動で非公開になります。まだ空いていれば延長できます。</div>
+                  {publishErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:8}}>{publishErr}</div>}
                 </div>
-                <div style={{marginBottom:14}}>
-                  <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>一言メモ（任意）</label>
-                  <textarea value={memo} onChange={e=>setMemo(e.target.value)} placeholder="例：個室あり・飲み放題プランあり"
-                    style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,minHeight:68,resize:'vertical',boxSizing:'border-box'}}/>
-                </div>
-                <button onClick={publish} disabled={publishing} style={{width:'100%',padding:16,background:publishing?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:18,fontSize:16,fontWeight:700,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : '今すぐ公開する'}</button>
-                <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:8}}>公開から1時間たつと自動で非公開になります。まだ空いていれば延長できます。</div>
-                {publishErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:8}}>{publishErr}</div>}
+              </>
+            )}
+
+            {undoRow && (
+              <div role="status" style={{position:'fixed',left:16,right:16,bottom:'calc(16px + env(safe-area-inset-bottom))',maxWidth:508,margin:'0 auto',background:'#1a1a1a',color:'#fff',borderRadius:14,padding:'12px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',fontSize:14,zIndex:200}}>
+                公開をやめました
+                <button onClick={undoClose} style={{background:'none',border:'none',color:'#fdba74',fontWeight:700,fontSize:14,cursor:'pointer'}}>元に戻す</button>
               </div>
             )}
           </>
