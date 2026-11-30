@@ -66,6 +66,8 @@ export default function StorePage() {
   const [regAddress, setRegAddress] = useState('')
   const [photoUrl, setPhotoUrl] = useState('')
   const [regGenre, setRegGenre] = useState('izakaya')
+  const [photoBusy, setPhotoBusy] = useState(false)
+  const [photoMsg, setPhotoMsg] = useState('')
   const [saveNotice, setSaveNotice] = useState(false)
   const [geocoding, setGeocoding] = useState(false)
 
@@ -324,18 +326,48 @@ export default function StorePage() {
     if (data) setLiveStatus(data)
   }
 
+  // スマホの写真は大きいので、横1200pxのJPEGに縮めてから送る
+  async function shrinkImage(file: File): Promise<Blob> {
+    try {
+      const bmp = await createImageBitmap(file)
+      const scale = Math.min(1, 1200 / bmp.width)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(bmp.width * scale)
+      canvas.height = Math.round(bmp.height * scale)
+      canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/jpeg', 0.82))
+      return blob || file
+    } catch {
+      return file
+    }
+  }
+
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file || !session) return
-    const ext = file.name.split('.').pop()
-    const path = `${session.code}/${Date.now()}.${ext}`
-    const { error } = await supabase.storage.from('store-photos').upload(path, file, { upsert: true })
-    if (!error) {
-      const { data } = supabase.storage.from('store-photos').getPublicUrl(path)
-      setPhotoUrl(data.publicUrl)
-      await supabase.from('stores').update({ photo_url: data.publicUrl }).eq('code', session.code)
-      setSession({ ...session, storePhotoUrl: data.publicUrl })
+    setPhotoBusy(true)
+    setPhotoMsg('')
+    const blob = await shrinkImage(file)
+    const path = `${session.code}/${Date.now()}.jpg`
+    const { error } = await supabase.storage.from('store-photos').upload(path, blob, { upsert: true, contentType: 'image/jpeg' })
+    if (error) {
+      setPhotoBusy(false)
+      setPhotoMsg('写真を送れませんでした。もう一度お試しください')
+      return
     }
+    const { data } = supabase.storage.from('store-photos').getPublicUrl(path)
+    setPhotoUrl(data.publicUrl)
+    await supabase.from('stores').update({ photo_url: data.publicUrl }).eq('code', session.code)
+    setSession({ ...session, storePhotoUrl: data.publicUrl })
+    // 公開中なら、お客さんの画面の写真もすぐ差し替える
+    if (liveStatus) {
+      const { data: row } = await supabase.from('live_statuses').update({ photo_url: data.publicUrl }).eq('id', liveStatus.id).select().single()
+      if (row) setLiveStatus(row)
+    }
+    setPhotoBusy(false)
+    setPhotoMsg('写真を登録しました')
+    setTimeout(() => setPhotoMsg(''), 3000)
   }
 
   async function saveStoreInfo() {
@@ -499,6 +531,15 @@ export default function StorePage() {
               </div>
             )}
 
+            {!photoUrl && (
+              <div style={{background:'#fff',borderRadius:14,border:'1px solid rgba(0,0,0,0.08)',padding:'12px 14px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}>
+                <div style={{flex:1,fontSize:12,color:'#666',lineHeight:1.7}}><b style={{color:'#333'}}>お店の写真がまだありません</b><br/>写真があると、お客さんの画面で目に留まりやすくなります。</div>
+                <input type="file" accept="image/*" onChange={handlePhotoUpload} style={{display:'none'}} id="photo-input-quick"/>
+                <label htmlFor="photo-input-quick" style={{flex:'none',padding:'10px 14px',background:'#f97316',color:'#fff',borderRadius:10,fontSize:13,fontWeight:700,cursor:'pointer'}}>{photoBusy ? '送信中...' : '写真を選ぶ'}</label>
+              </div>
+            )}
+            {photoMsg && !photoUrl && <div style={{fontSize:12,color:'#ef4444',textAlign:'center',marginBottom:10}}>{photoMsg}</div>}
+
             {liveStatus ? (
               <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',marginBottom:16}}>
                 <div style={{background:'#f0fdf4',padding:'12px 18px',display:'flex',alignItems:'center',justifyContent:'space-between'}}>
@@ -589,17 +630,18 @@ export default function StorePage() {
             </div>
 
             <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:20,marginBottom:14}}>
-              <div style={{fontSize:11,fontWeight:500,color:'#888',textTransform:'uppercase',letterSpacing:'0.08em',marginBottom:14}}>宣材写真</div>
+              <div style={{fontSize:13,fontWeight:700,color:'#555',marginBottom:4}}>お店の写真</div>
+              <div style={{fontSize:12,color:'#888',marginBottom:12}}>お客さんの画面で、お店の名前の上に大きく出ます。外観や料理、店内の写真がおすすめです。</div>
               <input type="file" accept="image/*" onChange={handlePhotoUpload} style={{display:'none'}} id="photo-input"/>
-              <label htmlFor="photo-input" style={{display:'block',width:'100%',padding:13,background:'#f5f4f0',border:'1.5px dashed rgba(0,0,0,0.15)',borderRadius:10,textAlign:'center',fontSize:13,color:'#888',cursor:'pointer',boxSizing:'border-box'}}>
-                + 写真をアップロード
-              </label>
               {photoUrl && (
-                <div style={{marginTop:10}}>
-                  <img src={photoUrl} style={{width:'100%',borderRadius:10,objectFit:'cover',maxHeight:200}} alt="宣材写真"/>
+                <div style={{marginBottom:10}}>
+                  <img src={photoUrl} style={{width:'100%',height:180,borderRadius:12,objectFit:'cover',display:'block'}} alt="登録しているお店の写真"/>
                 </div>
               )}
-              <div style={{fontSize:11,color:'#888',marginTop:8}}>お客さんの画面で、お店の写真として表示されます（次に空きを出したときから）</div>
+              <label htmlFor="photo-input" style={{display:'block',width:'100%',padding:14,background:'#f5f4f0',border:'1.5px dashed rgba(0,0,0,0.15)',borderRadius:12,textAlign:'center',fontSize:14,color:'#555',cursor:'pointer',boxSizing:'border-box'}}>
+                {photoBusy ? '写真を送っています...' : photoUrl ? '写真を変える' : '＋ 写真を選ぶ'}
+              </label>
+              {photoMsg && <div style={{fontSize:12,color:photoMsg.includes('できません')||photoMsg.includes('ませんでした')?'#ef4444':'#15803d',marginTop:8,textAlign:'center'}}>{photoMsg}</div>}
             </div>
 
             <button onClick={saveStoreInfo} disabled={geocoding} style={{width:'100%',padding:14,background:geocoding?'#ccc':'#1a1a1a',color:'#fff',border:'none',borderRadius:18,fontSize:15,fontWeight:700,cursor:geocoding?'not-allowed':'pointer'}}>
