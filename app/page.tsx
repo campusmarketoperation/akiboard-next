@@ -19,6 +19,21 @@ function calcDistance(lat1: number, lng1: number, lat2: number, lng2: number): n
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a))
 }
 
+function timeLabel(t?: string): string {
+  if (!t) return ''
+  const [h, m] = t.split(':').map(Number)
+  return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
+}
+
+// 公開・延長のたびに有効期限が「その時刻＋1時間」になるので、そこから最終更新時刻を出す
+function updatedLabel(expiresAt?: string): string {
+  if (!expiresAt) return ''
+  const mins = Math.floor((Date.now() - (new Date(expiresAt).getTime() - 60 * 60 * 1000)) / 60000)
+  if (mins < 1) return 'たった今 更新'
+  if (mins < 60) return `${mins}分前に更新`
+  return ''
+}
+
 function formatDistance(km: number): string {
   if (km < 1) return `${Math.round(km * 1000)}m`
   return `${km.toFixed(1)}km`
@@ -41,7 +56,9 @@ export default function Home() {
       .channel('live')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'live_statuses' }, () => fetchStores())
       .subscribe()
-    return () => { supabase.removeChannel(channel) }
+    // 時間切れになった店を消すため、1分ごとに読み直す
+    const timer = setInterval(fetchStores, 60000)
+    return () => { supabase.removeChannel(channel); clearInterval(timer) }
   }, [])
 
   async function fetchStores() {
@@ -149,7 +166,7 @@ export default function Home() {
           <div style={{textAlign:'center',padding:60,color:'#888'}}>
             <div style={{fontSize:40,marginBottom:12}}>🍺</div>
             <div style={{fontSize:16,fontWeight:700,marginBottom:8}}>現在空いているお店はありません</div>
-            <div style={{fontSize:13}}>また後で確認してみてください</div>
+            <div style={{fontSize:13,lineHeight:1.8}}>まだ始めたばかりで、掲載しているお店が少ない時間帯があります。<br/>時間をおいて、また開いてみてください。</div>
           </div>
         )}
 
@@ -186,7 +203,7 @@ export default function Home() {
               </div>
               {s.memo && <div style={{fontSize:12,color:'#888',marginBottom:8}}>{s.memo}</div>}
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
-                <span style={{fontSize:11,color:'#bbb'}}>{s.from_time}〜{s.to_time}</span>
+                <span style={{fontSize:12,color:'#888'}}>{timeLabel(s.from_time)}〜{timeLabel(s.to_time)} 受付{updatedLabel(s.expires_at) && <span style={{color:'#bbb',marginLeft:8}}>{updatedLabel(s.expires_at)}</span>}</span>
                 {s.map_url && (
                   <a href={s.map_url} target="_blank" rel="noreferrer"
                     style={{background:'#f97316',color:'#fff',padding:'8px 16px',borderRadius:20,fontSize:13,fontWeight:700,textDecoration:'none'}}>

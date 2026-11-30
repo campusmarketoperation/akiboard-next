@@ -6,18 +6,28 @@ import { supabase } from '../../lib/supabase'
 
 const TABLE_LABELS: Record<string, string> = {t2:'2名席',t4:'4名席',t6:'6名以上',tc:'カウンター'}
 const TABLE_UNITS: Record<string, string> = {t2:'卓',t4:'卓',t6:'卓',tc:'席'}
+const GENRES: [string, string][] = [['izakaya','居酒屋'],['bar','バー'],['ramen','ラーメン'],['cafe','カフェ'],['restaurant','レストラン'],['other','その他']]
+const AREA_SUGGESTIONS = ['梅田','北新地','中崎町','福島','天満','難波','心斎橋']
+const FROM_TIMES = ['11:00','12:00','13:00','14:00','15:00','16:00','17:00','17:30','18:00','18:30','19:00','19:30','20:00','20:30','21:00','21:30','22:00','22:30','23:00','24:00']
+const TO_TIMES = ['14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00','22:30','23:00','23:30','24:00','25:00','26:00','27:00','28:00','29:00']
+function timeLabel(t: string) {
+  const [h, m] = t.split(':').map(Number)
+  return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
+}
 
 export default function StorePage() {
   const [screen, setScreen] = useState<'loading'|'login'|'register'|'verify'|'complete'|'app'>('loading')
   const [session, setSession] = useState<any>(null)
   const [liveStatus, setLiveStatus] = useState<any>(null)
-  const [tables, setTables] = useState({t2:0,t4:2,t6:0,tc:0})
+  const [tables, setTables] = useState({t2:0,t4:0,t6:0,tc:0})
   const [fromTime, setFromTime] = useState('21:00')
   const [toTime, setToTime] = useState('25:00')
   const [memo, setMemo] = useState('')
   const [issuedCode, setIssuedCode] = useState('')
   const [tab, setTab] = useState<'publish'|'register'>('publish')
   const [timerMin, setTimerMin] = useState(60)
+  const [publishing, setPublishing] = useState(false)
+  const [publishErr, setPublishErr] = useState('')
 
   // ログインフォーム（Supabase Auth：メールアドレス＋パスワード）
   const [loginEmail, setLoginEmail] = useState('')
@@ -40,6 +50,7 @@ export default function StorePage() {
   const [regMapUrl, setRegMapUrl] = useState('')
   const [regAddress, setRegAddress] = useState('')
   const [photoUrl, setPhotoUrl] = useState('')
+  const [regGenre, setRegGenre] = useState('izakaya')
   const [saveNotice, setSaveNotice] = useState(false)
   const [geocoding, setGeocoding] = useState(false)
 
@@ -83,12 +94,28 @@ export default function StorePage() {
     setLiveStatus(data && data.length > 0 ? data[0] : null)
   }
 
+  // 前回公開した内容を、入力欄に最初から入れておく
+  async function loadLastValues(code: string) {
+    const { data } = await supabase
+      .from('live_statuses')
+      .select('tables, from_time, to_time, memo')
+      .eq('store_code', code)
+      .order('created_at', { ascending: false })
+      .limit(1)
+    const last = data && data[0]
+    if (!last) return
+    if (last.tables) setTables({ t2: 0, t4: 0, t6: 0, tc: 0, ...last.tables })
+    if (last.from_time) setFromTime(last.from_time)
+    if (last.to_time) setToTime(last.to_time)
+    setMemo(last.memo || '')
+  }
+
   function generateCode() {
     return 'AKIB-' + Math.floor(1000 + Math.random() * 9000)
   }
 
   function applyStore(row: any) {
-    const s = { code: row.code, name: row.name, area: row.area, mapUrl: row.map_url, access: row.access, address: row.address, lat: row.lat, lng: row.lng, storePhotoUrl: row.photo_url }
+    const s = { code: row.code, name: row.name, area: row.area, genre: row.genre || 'izakaya', mapUrl: row.map_url, access: row.access, address: row.address, lat: row.lat, lng: row.lng, storePhotoUrl: row.photo_url }
     setSession(s)
     setRegStoreName(row.name || '')
     setRegStoreArea(row.area || '')
@@ -96,7 +123,9 @@ export default function StorePage() {
     setRegMapUrl(row.map_url || '')
     setRegAddress(row.address || '')
     setPhotoUrl(row.photo_url || '')
+    setRegGenre(row.genre || 'izakaya')
     fetchLiveStatus(row.code)
+    loadLastValues(row.code)
   }
 
   // ログイン中ユーザーの店舗を取得。なければ（1）旧方式の店舗を引き継ぐ、（2）新規作成する
@@ -193,13 +222,16 @@ export default function StorePage() {
   }
 
   async function publish() {
-    if (!session) return
+    if (!session || publishing) return
+    if (Object.values(tables).every(v => v === 0)) { setPublishErr('空いている席を1つ以上入れてください'); return }
+    setPublishing(true)
+    setPublishErr('')
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const { data, error } = await supabase.from('live_statuses').insert({
       store_code: session.code,
       store_name: session.name,
       area: session.area,
-      genre: 'izakaya',
+      genre: session.genre || 'izakaya',
       map_url: session.mapUrl || '',
       lat: session.lat || null,
       lng: session.lng || null,
@@ -207,7 +239,9 @@ export default function StorePage() {
       tables, from_time: fromTime, to_time: toTime, memo,
       status: 'open', expires_at: expiresAt
     }).select().single()
+    setPublishing(false)
     if (!error && data) setLiveStatus(data)
+    else setPublishErr('公開できませんでした。通信状況を確認して、もう一度押してください')
   }
 
   async function updateStatus(status: string) {
@@ -272,13 +306,14 @@ export default function StorePage() {
     await supabase.from('stores').update({
       name: regStoreName,
       area: regStoreArea,
+      genre: regGenre,
       access: regAccess,
       map_url: regMapUrl,
       address: regAddress,
       lat, lng,
     }).eq('code', session.code)
 
-    setSession({ ...session, name: regStoreName, area: regStoreArea, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng })
+    setSession({ ...session, name: regStoreName, area: regStoreArea, genre: regGenre, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng })
     setGeocoding(false)
     setSaveNotice(true)
     setTimeout(() => setSaveNotice(false), 3000)
@@ -329,11 +364,12 @@ export default function StorePage() {
   if (screen === 'register') return (
     <div style={{display:'flex',alignItems:'center',justifyContent:'center',minHeight:'100vh',background:'#f5f4f0',padding:24}}>
       <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:'32px 28px',width:'100%',maxWidth:380}}>
+        <datalist id="area-list">{AREA_SUGGESTIONS.map(a=><option key={a} value={a}/>)}</datalist>
         <div style={{fontSize:22,fontWeight:800,color:'#f97316',textAlign:'center',marginBottom:20}}>新規登録</div>
         {([['店舗名','text',regName,setRegName,'例：居酒屋 むらさき'],['エリア','text',regArea,setRegArea,'例：梅田'],['メールアドレス','email',regEmail,setRegEmail,'store@example.com'],['パスワード（8文字以上）','password',regPass,setRegPass,''],['パスワード（確認）','password',regPass2,setRegPass2,'']] as [string,string,string,any,string][]).map(([label,type,val,setter,ph]) => (
           <div key={label}>
             <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>{label}</label>
-            <input type={type} value={val} onChange={e=>setter(e.target.value)} placeholder={ph}
+            <input type={type} value={val} onChange={e=>setter(e.target.value)} placeholder={ph} list={label==='エリア'?'area-list':undefined}
               style={{width:'100%',padding:'11px 14px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,marginBottom:14,boxSizing:'border-box'}}/>
           </div>
         ))}
@@ -364,6 +400,7 @@ export default function StorePage() {
 
   return (
     <div style={{fontFamily:'sans-serif',background:'#f5f4f0',minHeight:'100vh'}}>
+      <datalist id="area-list">{AREA_SUGGESTIONS.map(a=><option key={a} value={a}/>)}</datalist>
       <header style={{background:'#fff',borderBottom:'1px solid rgba(0,0,0,0.08)',padding:'0 20px',position:'sticky',top:0,zIndex:100}}>
         <div style={{maxWidth:540,margin:'0 auto',display:'flex',alignItems:'center',justifyContent:'space-between',height:56}}>
           <div>
@@ -381,7 +418,7 @@ export default function StorePage() {
         {(['publish','register'] as const).map(t => (
           <button key={t} onClick={()=>setTab(t)}
             style={{padding:'13px 20px',fontSize:13,fontWeight:500,color:tab===t?'#f97316':'#888',border:'none',background:'none',cursor:'pointer',borderBottom:tab===t?'2px solid #f97316':'2px solid transparent',marginBottom:-1}}>
-            {t === 'publish' ? '空き公開' : '店舗登録'}
+            {t === 'publish' ? '空きを出す' : 'お店の情報'}
           </button>
         ))}
       </div>
@@ -395,7 +432,7 @@ export default function StorePage() {
                   <div style={{display:'flex',alignItems:'center',gap:8,fontSize:14,fontWeight:700,color:'#15803d'}}>
                     <div style={{width:8,height:8,borderRadius:'50%',background:'#22c55e'}}/>公開中
                   </div>
-                  <span style={{fontSize:12,fontWeight:600,color:timerMin<=15?'#dc2626':'#16a34a',background:timerMin<=15?'#fef2f2':'#dcfce7',padding:'4px 10px',borderRadius:20}}>{timerMin}分</span>
+                  <span style={{fontSize:12,fontWeight:600,color:timerMin<=15?'#dc2626':'#16a34a',background:timerMin<=15?'#fef2f2':'#dcfce7',padding:'4px 10px',borderRadius:20}}>あと{timerMin}分</span>
                 </div>
                 <div style={{padding:'16px 18px',display:'flex',flexDirection:'column',gap:10}}>
                   <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
@@ -429,11 +466,11 @@ export default function StorePage() {
                   <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>受付時間</label>
                   <div style={{display:'flex',gap:8,alignItems:'center'}}>
                     <select value={fromTime} onChange={e=>setFromTime(e.target.value)} style={{flex:1,padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14}}>
-                      {['18:00','19:00','20:00','21:00','22:00','23:00'].map(t=><option key={t}>{t}</option>)}
+                      {FROM_TIMES.map(t=><option key={t} value={t}>{timeLabel(t)}</option>)}
                     </select>
                     <span style={{color:'#888'}}>〜</span>
                     <select value={toTime} onChange={e=>setToTime(e.target.value)} style={{flex:1,padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14}}>
-                      {['23:00','24:00','25:00','26:00','27:00'].map(t=><option key={t}>{t}</option>)}
+                      {TO_TIMES.map(t=><option key={t} value={t}>{timeLabel(t)}</option>)}
                     </select>
                   </div>
                 </div>
@@ -442,7 +479,9 @@ export default function StorePage() {
                   <textarea value={memo} onChange={e=>setMemo(e.target.value)} placeholder="例：個室あり・飲み放題プランあり"
                     style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,minHeight:68,resize:'vertical',boxSizing:'border-box'}}/>
                 </div>
-                <button onClick={publish} style={{width:'100%',padding:16,background:'#f97316',color:'#fff',border:'none',borderRadius:18,fontSize:16,fontWeight:700,cursor:'pointer'}}>今すぐ公開する</button>
+                <button onClick={publish} disabled={publishing} style={{width:'100%',padding:16,background:publishing?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:18,fontSize:16,fontWeight:700,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : '今すぐ公開する'}</button>
+                <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:8}}>公開から1時間たつと自動で非公開になります。まだ空いていれば延長できます。</div>
+                {publishErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:8}}>{publishErr}</div>}
               </div>
             )}
           </>
@@ -455,12 +494,18 @@ export default function StorePage() {
               {([['店舗名',regStoreName,setRegStoreName,'例：居酒屋 むらさき'],['エリア',regStoreArea,setRegStoreArea,'例：梅田'],['最寄り駅・徒歩分数',regAccess,setRegAccess,'例：梅田駅 徒歩2分'],['GoogleマップURL',regMapUrl,setRegMapUrl,'https://maps.app.goo.gl/xxxx']] as [string,string,any,string][]).map(([label,val,setter,ph]) => (
                 <div key={label} style={{marginBottom:14}}>
                   <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>{label}</label>
-                  <input value={val} onChange={e=>setter(e.target.value)} placeholder={ph}
+                  <input value={val} onChange={e=>setter(e.target.value)} placeholder={ph} list={label==='エリア'?'area-list':undefined}
                     style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,boxSizing:'border-box'}}/>
                 </div>
               ))}
+              <div style={{marginBottom:14}}>
+                <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>ジャンル</label>
+                <select value={regGenre} onChange={e=>setRegGenre(e.target.value)} style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,background:'#fff'}}>
+                  {GENRES.map(([v,l])=><option key={v} value={v}>{l}</option>)}
+                </select>
+              </div>
               <div style={{marginBottom:0}}>
-                <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>住所（GPS表示に使用）</label>
+                <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>住所（近い順の並べ替えに使用）</label>
                 <input value={regAddress} onChange={e=>setRegAddress(e.target.value)} placeholder="例：大阪府大阪市北区梅田1-1-1"
                   style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,boxSizing:'border-box'}}/>
                 <div style={{fontSize:11,color:'#888',marginTop:4}}>住所を入力すると保存時に自動でGPS座標を取得します</div>
@@ -478,7 +523,7 @@ export default function StorePage() {
                   <img src={photoUrl} style={{width:'100%',borderRadius:10,objectFit:'cover',maxHeight:200}} alt="宣材写真"/>
                 </div>
               )}
-              <div style={{fontSize:11,color:'#888',marginTop:8}}>Instagramへの自動投稿に使用されます</div>
+              <div style={{fontSize:11,color:'#888',marginTop:8}}>お客さんの画面で、お店の写真として表示されます（次に空きを出したときから）</div>
             </div>
 
             <button onClick={saveStoreInfo} disabled={geocoding} style={{width:'100%',padding:14,background:geocoding?'#ccc':'#1a1a1a',color:'#fff',border:'none',borderRadius:18,fontSize:15,fontWeight:700,cursor:geocoding?'not-allowed':'pointer'}}>
