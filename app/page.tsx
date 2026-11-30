@@ -25,13 +25,22 @@ function timeLabel(t?: string): string {
   return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
 }
 
-// 公開・延長のたびに有効期限が「その時刻＋1時間」になるので、そこから最終更新時刻を出す
+// 公開・延長のたびに有効期限が「その時刻＋1時間」になるので、そこから最終更新からの分数を出す
+const STALE_MIN = 30
+const HIDE_REPORTS = 2
+function minutesSinceUpdate(expiresAt?: string): number {
+  if (!expiresAt) return 0
+  return Math.max(0, Math.floor((Date.now() - (new Date(expiresAt).getTime() - 60 * 60 * 1000)) / 60000))
+}
 function updatedLabel(expiresAt?: string): string {
   if (!expiresAt) return ''
-  const mins = Math.floor((Date.now() - (new Date(expiresAt).getTime() - 60 * 60 * 1000)) / 60000)
+  const mins = minutesSinceUpdate(expiresAt)
   if (mins < 1) return 'たった今 更新'
   if (mins < 60) return `${mins}分前に更新`
   return ''
+}
+function loadReported(): string[] {
+  try { return JSON.parse(localStorage.getItem('akiboard_reported') || '[]') } catch { return [] }
 }
 
 function formatDistance(km: number): string {
@@ -49,6 +58,8 @@ export default function Home() {
   const [userLng, setUserLng] = useState<number|null>(null)
   const [gpsStatus, setGpsStatus] = useState<'idle'|'loading'|'ok'|'denied'>('idle')
   const [sortByDistance, setSortByDistance] = useState(false)
+  const [reported, setReported] = useState<string[]>([])
+  const [reportMsg, setReportMsg] = useState<Record<string, string>>({})
 
   useEffect(() => {
     fetchStores()
@@ -56,6 +67,7 @@ export default function Home() {
       .channel('live')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'live_statuses' }, () => fetchStores())
       .subscribe()
+    setReported(loadReported())
     // 時間切れになった店を消すため、1分ごとに読み直す
     const timer = setInterval(fetchStores, 60000)
     return () => { supabase.removeChannel(channel); clearInterval(timer) }
@@ -74,6 +86,17 @@ export default function Home() {
       setAreas([...new Set(data.map((s: any) => s.area))])
     }
     setLoading(false)
+  }
+
+  async function reportFull(id: string) {
+    if (reported.includes(String(id))) return
+    const { error } = await supabase.rpc('report_full', { p_id: id })
+    if (error) { setReportMsg(m => ({ ...m, [id]: '今は送れませんでした。時間をおいてお試しください' })); return }
+    const next = [...reported, String(id)]
+    setReported(next)
+    try { localStorage.setItem('akiboard_reported', JSON.stringify(next.slice(-50))) } catch {}
+    setReportMsg(m => ({ ...m, [id]: '報告ありがとうございます。お店にも伝わります' }))
+    fetchStores()
   }
 
   function getLocation() {
@@ -100,8 +123,12 @@ export default function Home() {
 
   let filtered = stores.filter(s =>
     (filter === 'all' || s.genre === filter) &&
-    (area === 'all' || s.area === area)
+    (area === 'all' || s.area === area) &&
+    (s.full_reports ?? 0) < HIDE_REPORTS
   )
+  // 30分以上更新がないお店は下へ
+  filtered = [...filtered].sort((a, b) =>
+    Number(minutesSinceUpdate(a.expires_at) >= STALE_MIN) - Number(minutesSinceUpdate(b.expires_at) >= STALE_MIN))
 
   if (sortByDistance && userLat !== null && userLng !== null) {
     filtered = filtered
@@ -110,6 +137,8 @@ export default function Home() {
         _distance: s.lat && s.lng ? calcDistance(userLat, userLng, s.lat, s.lng) : null
       }))
       .sort((a, b) => {
+        const staleDiff = Number(minutesSinceUpdate(a.expires_at) >= STALE_MIN) - Number(minutesSinceUpdate(b.expires_at) >= STALE_MIN)
+        if (staleDiff !== 0) return staleDiff
         if (a._distance === null) return 1
         if (b._distance === null) return -1
         return a._distance - b._distance
@@ -160,6 +189,8 @@ export default function Home() {
           ))}
         </div>
 
+        <div style={{fontSize:11,color:'#999',margin:'0 0 10px'}}>空き状況はお店が出している目安です。混み合う時間帯は変わることがあります。</div>
+
         {loading && <div style={{textAlign:'center',padding:40,color:'#888'}}>読み込み中...</div>}
 
         {!loading && filtered.length === 0 && (
@@ -172,7 +203,7 @@ export default function Home() {
 
         <div style={{display:'flex',flexDirection:'column',gap:12}}>
           {filtered.map((s: any) => (
-            <div key={s.id} style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden'}}>
+            <div key={s.id} style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',opacity:minutesSinceUpdate(s.expires_at) >= STALE_MIN ? 0.55 : 1}}>
               {s.photo_url && (
                 <div style={{width:'100%',height:160,overflow:'hidden'}}>
                   <img src={s.photo_url} alt={s.store_name} style={{width:'100%',height:'100%',objectFit:'cover'}}/>
@@ -202,6 +233,12 @@ export default function Home() {
                 {formatTables(s.tables)}空き
               </div>
               {s.memo && <div style={{fontSize:12,color:'#888',marginBottom:8}}>{s.memo}</div>}
+              {minutesSinceUpdate(s.expires_at) >= STALE_MIN && (
+                <div style={{fontSize:12,color:'#92400e',background:'#fef3c7',borderRadius:8,padding:'4px 10px',marginBottom:8,display:'inline-block'}}>30分以上前の情報です。埋まっているかもしれません</div>
+              )}
+              {(s.full_reports ?? 0) > 0 && (
+                <div style={{fontSize:12,color:'#b91c1c',background:'#fef2f2',borderRadius:8,padding:'4px 10px',marginBottom:8,display:'inline-block'}}>「満席だった」という報告が{s.full_reports}件あります</div>
+              )}
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                 <span style={{fontSize:12,color:'#888'}}>{timeLabel(s.from_time)}〜{timeLabel(s.to_time)} 受付{updatedLabel(s.expires_at) && <span style={{color:'#bbb',marginLeft:8}}>{updatedLabel(s.expires_at)}</span>}</span>
                 {s.map_url && (
@@ -210,6 +247,13 @@ export default function Home() {
                     📍 経路を見る
                   </a>
                 )}
+              </div>
+              <div style={{marginTop:10,textAlign:'right'}}>
+                {reportMsg[s.id]
+                  ? <span style={{fontSize:11,color:'#888'}}>{reportMsg[s.id]}</span>
+                  : !reported.includes(String(s.id)) && (
+                    <button onClick={() => reportFull(s.id)} style={{fontSize:11,color:'#999',background:'none',border:'none',textDecoration:'underline',cursor:'pointer',padding:0}}>行ったら満席だった</button>
+                  )}
               </div>
               </div>
             </div>

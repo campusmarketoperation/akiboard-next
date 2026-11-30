@@ -248,7 +248,7 @@ export default function StorePage() {
     if (!liveStatus) return
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const { data } = await supabase.from('live_statuses')
-      .update({ status, expires_at: expiresAt })
+      .update({ status, expires_at: expiresAt, ...('full_reports' in liveStatus ? { full_reports: 0 } : {}) })
       .eq('id', liveStatus.id).select().single()
     if (data) setLiveStatus(data)
     if (status === 'closed') setTimeout(() => setLiveStatus(null), 800)
@@ -258,7 +258,7 @@ export default function StorePage() {
     if (!liveStatus) return
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const { data } = await supabase.from('live_statuses')
-      .update({ expires_at: expiresAt })
+      .update({ expires_at: expiresAt, ...('full_reports' in liveStatus ? { full_reports: 0 } : {}) })
       .eq('id', liveStatus.id).select().single()
     if (data) setLiveStatus(data)
   }
@@ -435,6 +435,11 @@ export default function StorePage() {
                   <span style={{fontSize:12,fontWeight:600,color:timerMin<=15?'#dc2626':'#16a34a',background:timerMin<=15?'#fef2f2':'#dcfce7',padding:'4px 10px',borderRadius:20}}>あと{timerMin}分</span>
                 </div>
                 <div style={{padding:'16px 18px',display:'flex',flexDirection:'column',gap:10}}>
+                  {(liveStatus.full_reports ?? 0) > 0 && (
+                    <div style={{background:'#fef2f2',border:'1px solid #fecaca',borderRadius:10,padding:'10px 12px',fontSize:13,color:'#b91c1c',lineHeight:1.7}}>
+                      お客さんから「行ったら満席だった」という報告が{liveStatus.full_reports}件ありました。埋まっていたら「公開を取り消す」を、まだ空いていれば「まだ空いてます」を押してください。2件になると自動で非表示になります。
+                    </div>
+                  )}
                   <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
                     {([['open','◎ 余裕あり'],['some','○ 空きあり'],['few','△ 残りわずか'],['closed','× 本日終了']] as [string,string][]).map(([s,l]) => (
                       <button key={s} onClick={()=>updateStatus(s)}
