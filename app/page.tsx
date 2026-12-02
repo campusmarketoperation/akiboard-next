@@ -39,6 +39,16 @@ function updatedLabel(expiresAt?: string): string {
   if (mins < 60) return `${mins}分前に更新`
   return ''
 }
+// お店向けの反響の記録。同じ人が同じ公開を何度見ても1回と数える
+function logEvent(id: string, kind: 'view' | 'route') {
+  try {
+    const key = `akiboard_ev_${kind}_${id}`
+    if (sessionStorage.getItem(key)) return
+    sessionStorage.setItem(key, '1')
+  } catch {}
+  supabase.rpc('log_event', { p_id: id, p_kind: kind }).then(() => {}, () => {})
+}
+
 function loadReported(): string[] {
   try { return JSON.parse(localStorage.getItem('akiboard_reported') || '[]') } catch { return [] }
 }
@@ -145,6 +155,12 @@ export default function Home() {
       })
   }
 
+  const shownKey = filtered.map((x: any) => x.id).join(',')
+  useEffect(() => {
+    if (!shownKey) return
+    shownKey.split(',').forEach(id => logEvent(id, 'view'))
+  }, [shownKey])
+
   return (
     <div style={{fontFamily:'sans-serif',background:'#f5f4f0',minHeight:'100vh'}}>
       <header style={{background:'#fff',borderBottom:'1px solid rgba(0,0,0,0.08)',padding:'0 20px',position:'sticky',top:0,zIndex:100}}>
@@ -242,7 +258,7 @@ export default function Home() {
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                 <span style={{fontSize:12,color:'#888'}}>{timeLabel(s.from_time)}〜{timeLabel(s.to_time)} 受付{updatedLabel(s.expires_at) && <span style={{color:'#bbb',marginLeft:8}}>{updatedLabel(s.expires_at)}</span>}</span>
                 {s.map_url && (
-                  <a href={s.map_url} target="_blank" rel="noreferrer"
+                  <a href={s.map_url} target="_blank" rel="noreferrer" onClick={() => logEvent(s.id, 'route')}
                     style={{background:'#f97316',color:'#fff',padding:'8px 16px',borderRadius:20,fontSize:13,fontWeight:700,textDecoration:'none'}}>
                     📍 経路を見る
                   </a>

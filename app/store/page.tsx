@@ -45,6 +45,7 @@ export default function StorePage() {
   const [billing, setBilling] = useState<any>(undefined) // undefined=読み込み中, null=請求テーブル未設定
   const [billingBusy, setBillingBusy] = useState(false)
   const [billingMsg, setBillingMsg] = useState('')
+  const [stats, setStats] = useState<{ todayView: number; todayRoute: number; weekView: number; weekRoute: number } | null>(null)
   const [publishErr, setPublishErr] = useState('')
 
   // ログインフォーム（Supabase Auth：メールアドレス＋パスワード）
@@ -90,6 +91,13 @@ export default function StorePage() {
     return () => { sub.subscription.unsubscribe() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (!session || !liveStatus) return
+    const t = setInterval(() => fetchStats(session.code), 60000)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.code, liveStatus?.id])
 
   useEffect(() => {
     if (!session) return
@@ -169,6 +177,7 @@ export default function StorePage() {
     setRegGenre(row.genre || 'izakaya')
     fetchLiveStatus(row.code)
     fetchBilling(row.code)
+    fetchStats(row.code)
     loadLastValues(row.code)
   }
 
@@ -341,6 +350,27 @@ export default function StorePage() {
     if ('full_reports' in prev) fields.full_reports = 0
     const { data } = await supabase.from('live_statuses').update(fields).eq('id', prev.id).select().single()
     if (data) setLiveStatus(data)
+  }
+
+  // お客さんの画面で表示された回数・経路を開いた回数（今日と直近7日）
+  async function fetchStats(code: string) {
+    const jstNow = new Date(Date.now() + 9 * 3600 * 1000)
+    const todayStart = new Date(Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate()) - 9 * 3600 * 1000).toISOString()
+    const weekStart = new Date(Date.now() - 7 * 86400 * 1000).toISOString()
+    const count = async (kind: string, since: string) => {
+      const { count, error } = await supabase.from('live_events').select('id', { count: 'exact', head: true })
+        .eq('store_code', code).eq('kind', kind).gte('created_at', since)
+      if (error) throw error
+      return count || 0
+    }
+    try {
+      const [todayView, todayRoute, weekView, weekRoute] = await Promise.all([
+        count('view', todayStart), count('route', todayStart), count('view', weekStart), count('route', weekStart),
+      ])
+      setStats({ todayView, todayRoute, weekView, weekRoute })
+    } catch {
+      setStats(null)
+    }
   }
 
   async function fetchBilling(code: string) {
@@ -592,6 +622,25 @@ export default function StorePage() {
               )
             )}
             {billingMsg && <div style={{fontSize:12,color:'#555',background:'#f5f4f0',borderRadius:10,padding:'8px 12px',marginBottom:14,textAlign:'center'}}>{billingMsg}</div>}
+
+            {stats && (
+              <div style={{background:'#fff',borderRadius:14,border:'1px solid rgba(0,0,0,0.08)',padding:'12px 14px',marginBottom:14}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:8}}>
+                  <span style={{fontSize:13,fontWeight:700,color:'#333'}}>お客さんの反響</span>
+                  <span style={{fontSize:11,color:'#999'}}>直近7日：表示 {stats.weekView}回・経路 {stats.weekRoute}回</span>
+                </div>
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
+                  <div style={{background:'#fff7ed',borderRadius:10,padding:'10px 12px'}}>
+                    <div style={{fontSize:11,color:'#9a3412'}}>今日、お客さんの画面に出た回数</div>
+                    <div style={{fontSize:24,fontWeight:800,color:'#f97316'}}>{stats.todayView}<span style={{fontSize:12,fontWeight:600,marginLeft:2}}>回</span></div>
+                  </div>
+                  <div style={{background:'#f0fdf4',borderRadius:10,padding:'10px 12px'}}>
+                    <div style={{fontSize:11,color:'#15803d'}}>今日、経路を開いた人</div>
+                    <div style={{fontSize:24,fontWeight:800,color:'#16a34a'}}>{stats.todayRoute}<span style={{fontSize:12,fontWeight:600,marginLeft:2}}>人</span></div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {showHomeTip && (
               <div style={{background:'#fff7ed',border:'1px solid #fed7aa',borderRadius:14,padding:'12px 14px',marginBottom:14,fontSize:12,color:'#9a3412',lineHeight:1.7,position:'relative'}}>
