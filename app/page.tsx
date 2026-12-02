@@ -165,7 +165,7 @@ export default function Home() {
             {gpsStatus === 'denied' && (
               <span style={{fontSize:11,color:'#888'}}>GPS無効</span>
             )}
-            <a href="/store" style={{fontSize:12,color:'#888',border:'1px solid rgba(0,0,0,0.08)',padding:'5px 12px',borderRadius:20,textDecoration:'none'}}>店舗の方</a>
+            <a href="https://www.officialaxia.com/akiboard/" style={{fontSize:12,color:'#888',border:'1px solid rgba(0,0,0,0.08)',padding:'5px 12px',borderRadius:20,textDecoration:'none'}}>店舗の方</a>
           </div>
         </div>
       </header>
