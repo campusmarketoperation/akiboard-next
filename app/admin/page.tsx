@@ -16,6 +16,7 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true)
   const [deleteTarget, setDeleteTarget] = useState<any>(null)
   const [detailTarget, setDetailTarget] = useState<any>(null)
+  const [billingMap, setBillingMap] = useState<Record<string, any>>({})
 
   // 管理者かどうかは admins テーブル（RLSで本人の行だけ読める）で判定。
   // 画面の表示切り替えだけでなく、データの読み書き自体も RLS の is_admin() で守られている。
@@ -53,6 +54,17 @@ export default function AdminPage() {
   async function fetchStores() {
     const { data } = await supabase.from('stores').select('*').order('created_at', { ascending: false })
     if (data) setStores(data)
+    const { data: b, error } = await supabase.from('store_billing').select('*')
+    if (!error && b) setBillingMap(Object.fromEntries(b.map((r: any) => [r.store_code, r])))
+  }
+
+  function billingLabel(code: string): [string, string] {
+    const b = billingMap[code]
+    if (!b) return ['—', '#bbb']
+    if (['active', 'trialing'].includes(b.subscription_status)) return ['課金中', '#16a34a']
+    if (b.subscription_status === 'past_due') return ['支払い遅れ', '#dc2626']
+    const days = Math.ceil((new Date(b.trial_ends_at).getTime() - Date.now()) / 86400000)
+    return days > 0 ? [`無料 あと${days}日`, '#f97316'] : ['期限切れ', '#dc2626']
   }
 
   async function fetchLive() {
@@ -258,7 +270,7 @@ export default function AdminPage() {
               <table style={{width:'100%',borderCollapse:'collapse'}}>
                 <thead>
                   <tr style={{background:'#f9f8f5'}}>
-                    {['店舗コード','店舗名','エリア','メールアドレス','登録日','公開中',''].map(h => (
+                    {['店舗コード','店舗名','エリア','メールアドレス','登録日','掲載料','公開中',''].map(h => (
                       <th key={h} style={{padding:'10px 16px',textAlign:'left',fontSize:11,fontWeight:600,color:'#888',textTransform:'uppercase',letterSpacing:'0.08em',borderBottom:'1px solid rgba(0,0,0,0.06)',whiteSpace:'nowrap'}}>{h}</th>
                     ))}
                   </tr>
@@ -275,6 +287,7 @@ export default function AdminPage() {
                         <td style={{padding:'12px 16px',fontSize:13,color:'#888'}}>{s.area}</td>
                         <td style={{padding:'12px 16px',fontSize:12,color:'#888'}}>{s.email || '—'}</td>
                         <td style={{padding:'12px 16px',fontSize:12,color:'#888',whiteSpace:'nowrap'}}>{new Date(s.created_at).toLocaleDateString('ja-JP')}</td>
+                        <td style={{padding:'12px 16px',fontSize:12,fontWeight:600,whiteSpace:'nowrap',color:billingLabel(s.code)[1]}}>{billingLabel(s.code)[0]}</td>
                         <td style={{padding:'12px 16px'}}>
                           {isLive
                             ? <span style={{fontSize:11,fontWeight:600,color:'#22c55e',background:'#f0fdf4',padding:'3px 10px',borderRadius:20}}>● 公開中</span>
