@@ -42,6 +42,9 @@ export default function StorePage() {
   const [lastValues, setLastValues] = useState<{ tables: Tables; fromTime: string; toTime: string; memo: string } | null>(null)
   const [undoRow, setUndoRow] = useState<any>(null)
   const [showHomeTip, setShowHomeTip] = useState(false)
+  const [billing, setBilling] = useState<any>(undefined) // undefined=読み込み中, null=請求テーブル未設定
+  const [billingBusy, setBillingBusy] = useState(false)
+  const [billingMsg, setBillingMsg] = useState('')
   const [publishErr, setPublishErr] = useState('')
 
   // ログインフォーム（Supabase Auth：メールアドレス＋パスワード）
@@ -87,6 +90,18 @@ export default function StorePage() {
     return () => { sub.subscription.unsubscribe() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (!session) return
+    const q = new URLSearchParams(window.location.search).get('billing')
+    if (q === 'success') {
+      setBillingMsg('カードの登録ありがとうございます。反映まで少しお待ちください')
+      const timers = [2000, 5000, 10000].map(ms => setTimeout(() => fetchBilling(session.code), ms))
+      window.history.replaceState(null, '', '/store')
+      return () => timers.forEach(clearTimeout)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.code])
 
   useEffect(() => {
     try {
@@ -153,6 +168,7 @@ export default function StorePage() {
     setPhotoUrl(row.photo_url || '')
     setRegGenre(row.genre || 'izakaya')
     fetchLiveStatus(row.code)
+    fetchBilling(row.code)
     loadLastValues(row.code)
   }
 
@@ -257,6 +273,7 @@ export default function StorePage() {
 
   async function publish(v?: { tables: Tables; fromTime: string; toTime: string; memo: string }) {
     if (!session || publishing) return
+    if (blocked) { setPublishErr('無料期間が終わっています。カードを登録すると公開できます'); return }
     const t = v ? v.tables : tables
     if (Object.values(t).every(n => n === 0)) { setPublishErr('空いている席を1つ以上入れてください'); return }
     setPublishing(true)
@@ -324,6 +341,24 @@ export default function StorePage() {
     if ('full_reports' in prev) fields.full_reports = 0
     const { data } = await supabase.from('live_statuses').update(fields).eq('id', prev.id).select().single()
     if (data) setLiveStatus(data)
+  }
+
+  async function fetchBilling(code: string) {
+    const { data, error } = await supabase.from('store_billing').select('*').eq('store_code', code).maybeSingle()
+    setBilling(error ? null : data)
+  }
+
+  // Stripeのカード登録画面・お支払い管理画面を開く
+  async function openBilling(kind: 'checkout' | 'portal') {
+    if (billingBusy) return
+    setBillingBusy(true)
+    setBillingMsg('')
+    const { data } = await supabase.auth.getSession()
+    const res = await fetch(`/api/billing/${kind}`, { method: 'POST', headers: { Authorization: `Bearer ${data.session?.access_token || ''}` } })
+    const json = await res.json().catch(() => ({}))
+    if (json.url) { window.location.href = json.url; return }
+    setBillingBusy(false)
+    setBillingMsg(json.error || 'うまく開けませんでした。もう一度お試しください')
   }
 
   // スマホの写真は大きいので、横1200pxのJPEGに縮めてから送る
@@ -409,6 +444,13 @@ export default function StorePage() {
   function changeTable(key: string, d: number) {
     setTables(prev => ({ ...prev, [key]: Math.max(0, Math.min(20, (prev as any)[key] + d)) }))
   }
+
+  const trialEnds = billing?.trial_ends_at ? new Date(billing.trial_ends_at) : null
+  const trialDaysLeft = trialEnds ? Math.ceil((trialEnds.getTime() - Date.now()) / 86400000) : 0
+  const subscribed = ['active', 'trialing', 'past_due'].includes(billing?.subscription_status)
+  // 請求テーブルがまだない（null）・読み込み中（undefined）は止めない
+  const blocked = !!billing && !subscribed && trialDaysLeft <= 0
+  const endLabel = trialEnds ? `${trialEnds.getMonth() + 1}月${trialEnds.getDate()}日` : ''
 
   const counter = (k: string, l: string, u: string, val: number, onMinus: () => void, onPlus: () => void) => (
     <div key={k} style={{display:'flex',alignItems:'center',gap:12,padding:'8px 0',borderBottom:'1px solid rgba(0,0,0,0.05)'}}>
@@ -523,6 +565,30 @@ export default function StorePage() {
       <div style={{maxWidth:540,margin:'0 auto',padding:20}}>
         {tab === 'publish' && (
           <>
+            {billing && (
+              blocked ? (
+                <div style={{background:'#fff',border:'2px solid #f97316',borderRadius:18,padding:20,marginBottom:14,textAlign:'center'}}>
+                  <div style={{fontSize:16,fontWeight:800,marginBottom:6}}>無料期間が終わりました</div>
+                  <div style={{fontSize:13,color:'#666',lineHeight:1.8,marginBottom:14}}>続けて空きを出すには、カードの登録をお願いします。<br/>掲載料は月1,980円（税抜）です。いつでも解約できます。</div>
+                  <button onClick={()=>openBilling('checkout')} disabled={billingBusy} style={{width:'100%',padding:16,background:'#f97316',color:'#fff',border:'none',borderRadius:14,fontSize:16,fontWeight:800,cursor:'pointer'}}>{billingBusy ? '開いています...' : 'カードを登録する'}</button>
+                </div>
+              ) : subscribed ? (
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:12,color:'#15803d',background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:12,padding:'8px 12px',marginBottom:14}}>
+                  <span>{billing.subscription_status === 'past_due' ? 'お支払いが確認できていません。カードを確認してください' : (trialDaysLeft > 0 ? `カード登録済み（${endLabel}までは無料）` : 'カード登録済み')}</span>
+                  <button onClick={()=>openBilling('portal')} disabled={billingBusy} style={{background:'none',border:'none',color:'#15803d',textDecoration:'underline',fontSize:12,cursor:'pointer'}}>お支払いの管理</button>
+                </div>
+              ) : (
+                <div style={{background:trialDaysLeft<=7?'#fff7ed':'#fff',border:`1px solid ${trialDaysLeft<=7?'#fdba74':'rgba(0,0,0,0.08)'}`,borderRadius:14,padding:'12px 14px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}>
+                  <div style={{flex:1,fontSize:12,color:'#555',lineHeight:1.7}}>
+                    <b style={{color:'#333',fontSize:13}}>無料期間 あと{trialDaysLeft}日（{endLabel}まで）</b><br/>
+                    続けて使うには、それまでにカードを登録してください。登録しても{endLabel}までは無料です。
+                  </div>
+                  <button onClick={()=>openBilling('checkout')} disabled={billingBusy} style={{flex:'none',padding:'10px 12px',background:trialDaysLeft<=7?'#f97316':'#1a1a1a',color:'#fff',border:'none',borderRadius:10,fontSize:12,fontWeight:700,cursor:'pointer'}}>{billingBusy ? '開いています...' : 'カードを登録'}</button>
+                </div>
+              )
+            )}
+            {billingMsg && <div style={{fontSize:12,color:'#555',background:'#f5f4f0',borderRadius:10,padding:'8px 12px',marginBottom:14,textAlign:'center'}}>{billingMsg}</div>}
+
             {showHomeTip && (
               <div style={{background:'#fff7ed',border:'1px solid #fed7aa',borderRadius:14,padding:'12px 14px',marginBottom:14,fontSize:12,color:'#9a3412',lineHeight:1.7,position:'relative'}}>
                 <b>ホーム画面に追加しておくと、次からすぐ開けます。</b><br/>
@@ -568,7 +634,7 @@ export default function StorePage() {
                     <div style={{fontSize:12,color:'#888',marginBottom:6}}>前回と同じ内容</div>
                     <div style={{fontSize:15,fontWeight:700,marginBottom:2}}>{tablesSummary(lastValues.tables)}</div>
                     <div style={{fontSize:13,color:'#666',marginBottom:14}}>{timeLabel(lastValues.fromTime)}〜{timeLabel(lastValues.toTime)} 受付{lastValues.memo ? `／${lastValues.memo}` : ''}</div>
-                    <button onClick={()=>publish(lastValues)} disabled={publishing} style={{width:'100%',padding:18,background:publishing?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:16,fontSize:17,fontWeight:800,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : '前回と同じで公開する'}</button>
+                    <button onClick={()=>publish(lastValues)} disabled={publishing || blocked} style={{width:'100%',padding:18,background:(publishing||blocked)?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:16,fontSize:17,fontWeight:800,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : '前回と同じで公開する'}</button>
                   </div>
                 )}
                 <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:18,marginBottom:14}}>
@@ -588,7 +654,7 @@ export default function StorePage() {
                     <textarea value={memo} onChange={e=>setMemo(e.target.value)} placeholder="ひとことメモ（例：個室あり・飲み放題プランあり）"
                       style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.1)',borderRadius:10,fontSize:15,minHeight:64,resize:'vertical',boxSizing:'border-box'}}/>
                   </details>
-                  <button onClick={()=>publish()} disabled={publishing} style={{width:'100%',marginTop:14,padding:17,background:publishing?'#ccc':(lastValues?'#1a1a1a':'#f97316'),color:'#fff',border:'none',borderRadius:16,fontSize:16,fontWeight:700,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : 'この内容で公開する'}</button>
+                  <button onClick={()=>publish()} disabled={publishing || blocked} style={{width:'100%',marginTop:14,padding:17,background:(publishing||blocked)?'#ccc':(lastValues?'#1a1a1a':'#f97316'),color:'#fff',border:'none',borderRadius:16,fontSize:16,fontWeight:700,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : 'この内容で公開する'}</button>
                   <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:8}}>公開から1時間たつと自動で非公開になります。まだ空いていれば延長できます。</div>
                   {publishErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:8}}>{publishErr}</div>}
                 </div>
