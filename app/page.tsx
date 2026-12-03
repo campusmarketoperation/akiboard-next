@@ -261,8 +261,8 @@ export default function Home() {
               )}
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                 <span style={{fontSize:12,color:'#888'}}>{timeLabel(s.from_time)}〜{timeLabel(s.to_time)} 受付{updatedLabel(s.expires_at) && <span style={{color:'#bbb',marginLeft:8}}>{updatedLabel(s.expires_at)}</span>}</span>
-                {s.map_url && (
-                  <a href={s.map_url} target="_blank" rel="noreferrer" onClick={() => logEvent(s.id, 'route')}
+                {(s.map_url || (s.lat && s.lng)) && (
+                  <a href={s.map_url || `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lng}`} target="_blank" rel="noreferrer" onClick={() => logEvent(s.id, 'route')}
                     style={{background:'#f97316',color:'#fff',padding:'8px 16px',borderRadius:20,fontSize:13,fontWeight:700,textDecoration:'none'}}>
                     📍 経路を見る
                   </a>
