@@ -108,6 +108,22 @@ function timeLabel(t: string) {
   return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
 }
 
+// 住所 → 緯度経度。日本の住所に強い国土地理院を先に使い、だめなら OpenStreetMap
+async function geocode(address: string): Promise<{ lat: number; lng: number } | null> {
+  try {
+    const res = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(address)}`)
+    const data = await res.json()
+    const c = data?.[0]?.geometry?.coordinates
+    if (c && c.length === 2) return { lat: Number(c[1]), lng: Number(c[0]) }
+  } catch {}
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(address)}&format=json&limit=1`, { headers: { 'Accept-Language': 'ja' } })
+    const data = await res.json()
+    if (data.length > 0) return { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) }
+  } catch {}
+  return null
+}
+
 // GoogleマップのURLを入れていなくても、店名と住所から「経路を見る」のリンクを作る
 function routeUrl(st: any): string {
   if (st?.mapUrl) return st.mapUrl
@@ -263,7 +279,7 @@ export default function StorePage() {
     return () => clearInterval(interval)
   }, [liveStatus])
 
-  async function fetchLiveStatus(code: string) {
+  async function fetchLiveStatus(code: string, store?: any) {
     const now = new Date().toISOString()
     const { data } = await supabase
       .from('live_statuses')
@@ -273,7 +289,19 @@ export default function StorePage() {
       .neq('status', 'closed')
       .order('created_at', { ascending: false })
       .limit(1)
-    setLiveStatus(data && data.length > 0 ? data[0] : null)
+    const row = data && data.length > 0 ? data[0] : null
+    setLiveStatus(row)
+    // 公開中の内容が古い住所・経路のままなら、お店の情報に合わせて直す
+    if (row && store) {
+      const url = routeUrl(store)
+      const stale = (url && row.map_url !== url) || (store.lat && !row.lat) || (store.address && 'address' in row && row.address !== store.address)
+      if (stale) {
+        const base = { map_url: url || row.map_url, lat: store.lat || null, lng: store.lng || null }
+        const res = await supabase.from('live_statuses').update({ ...base, address: store.address || null, access: store.access || null }).eq('id', row.id).select().single()
+        const fixed = res.error ? (await supabase.from('live_statuses').update(base).eq('id', row.id).select().single()).data : res.data
+        if (fixed) setLiveStatus(fixed)
+      }
+    }
   }
 
   // 前回公開した内容を、入力欄に最初から入れておく
@@ -313,7 +341,16 @@ export default function StorePage() {
     setRegAddress(row.address || '')
     setPhotoUrl(row.photo_url || '')
     setRegGenre(row.genre || 'izakaya')
-    fetchLiveStatus(row.code)
+    fetchLiveStatus(row.code, s)
+    // 住所はあるのに位置がまだ取れていないお店は、ここで取り直す（近い順の並べ替えに使う）
+    if (row.address && !row.lat) {
+      geocode(row.address).then(async pos => {
+        if (!pos) return
+        await supabase.from('stores').update({ lat: pos.lat, lng: pos.lng }).eq('code', row.code)
+        setSession((prev: any) => (prev && prev.code === row.code ? { ...prev, ...pos } : prev))
+        fetchLiveStatus(row.code, { ...s, ...pos })
+      })
+    }
     fetchBilling(row.code)
     fetchStats(row.code)
     loadLastValues(row.code)
@@ -677,16 +714,8 @@ export default function StorePage() {
     let lng = session.lng || null
 
     if (regAddress) {
-      try {
-        const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(regAddress)}&format=json&limit=1`, {
-          headers: { 'Accept-Language': 'ja' }
-        })
-        const data = await res.json()
-        if (data.length > 0) {
-          lat = parseFloat(data[0].lat)
-          lng = parseFloat(data[0].lon)
-        }
-      } catch(e) {}
+      const pos = await geocode(regAddress)
+      if (pos) { lat = pos.lat; lng = pos.lng }
     }
 
     await supabase.from('stores').update({
