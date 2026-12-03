@@ -38,6 +38,11 @@ function timeLabel(t: string) {
   return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
 }
 
+function parseSeats(v: string): number | null {
+  const n = parseInt(String(v).replace(/[^0-9０-９]/g, '').replace(/[０-９]/g, d => String('０１２３４５６７８９'.indexOf(d))), 10)
+  return n >= 1 && n <= 1000 ? n : null
+}
+
 export default function StorePage() {
   const [screen, setScreen] = useState<'loading'|'login'|'register'|'verify'|'complete'|'app'>('loading')
   const [session, setSession] = useState<any>(null)
@@ -68,6 +73,7 @@ export default function StorePage() {
   // 新規登録フォーム
   const [regName, setRegName] = useState('')
   const [regArea, setRegArea] = useState('')
+  const [regSignupSeats, setRegSignupSeats] = useState('')
   const [regEmail, setRegEmail] = useState('')
   const [regPass, setRegPass] = useState('')
   const [regPass2, setRegPass2] = useState('')
@@ -85,6 +91,9 @@ export default function StorePage() {
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoMsg, setPhotoMsg] = useState('')
   const [saveNotice, setSaveNotice] = useState(false)
+  const [infoErr, setInfoErr] = useState('')
+  const [seatsDraft, setSeatsDraft] = useState('')
+  const [seatsMsg, setSeatsMsg] = useState('')
   const [geocoding, setGeocoding] = useState(false)
 
   useEffect(() => {
@@ -216,6 +225,11 @@ export default function StorePage() {
         code, name: meta.store_name, area: meta.area, email: user.email, genre: 'izakaya', owner_id: user.id
       }).select().single()
       if (!error && created) {
+        const seats = parseSeats(String(meta.seats ?? ''))
+        if (seats) {
+          await supabase.from('stores').update({ seats }).eq('code', code)
+          created.seats = seats
+        }
         applyStore(created)
         setIssuedCode(code)
         emailjs.init('M8Uh82xbEBhX85YRa')
@@ -254,6 +268,7 @@ export default function StorePage() {
 
   async function doRegister() {
     if (!regName || !regArea) { setRegErr('店舗名とエリアを入力してください'); return }
+    if (!parseSeats(regSignupSeats)) { setRegErr('お店の席数を数字で入力してください（だいたいで大丈夫です）'); return }
     if (!regEmail.includes('@')) { setRegErr('正しいメールアドレスを入力してください'); return }
     if (regPass.length < 8) { setRegErr('パスワードは8文字以上にしてください'); return }
     if (regPass !== regPass2) { setRegErr('パスワードが一致しません'); return }
@@ -263,7 +278,7 @@ export default function StorePage() {
       email: regEmail.trim(),
       password: regPass,
       options: {
-        data: { store_name: regName, area: regArea },
+        data: { store_name: regName, area: regArea, seats: parseSeats(regSignupSeats) },
         emailRedirectTo: `${window.location.origin}/store`,
       },
     })
@@ -298,6 +313,7 @@ export default function StorePage() {
   async function publish(v?: { tables: Tables; fromTime: string; toTime: string; memo: string }) {
     if (!session || publishing) return
     if (blocked) { setPublishErr('無料期間が終わっています。カードを登録すると公開できます'); return }
+    if (!session.seats) { setPublishErr('先に、上の「お店の席数」を入れてください'); return }
     const t = v ? v.tables : tables
     if (Object.values(t).every(n => n === 0)) { setPublishErr('空いている席を1つ以上入れてください'); return }
     setPublishing(true)
@@ -370,6 +386,7 @@ export default function StorePage() {
   async function publishFull() {
     if (!session || publishing) return
     if (blocked) { setPublishErr('無料期間が終わっています。カードを登録すると公開できます'); return }
+    if (!session.seats) { setPublishErr('先に、上の「お店の席数」を入れてください'); return }
     setPublishing(true)
     setPublishErr('')
     const { data } = await supabase.from('live_statuses').insert({
@@ -506,8 +523,22 @@ export default function StorePage() {
     setTimeout(() => setPhotoMsg(''), 3000)
   }
 
+  async function saveSeats() {
+    if (!session) return
+    const seats = parseSeats(seatsDraft)
+    if (!seats) { setSeatsMsg('数字で入れてください（例：30）'); return }
+    setSeatsMsg('')
+    const { error } = await supabase.from('stores').update({ seats }).eq('code', session.code)
+    if (error) { setSeatsMsg('保存できませんでした。時間をおいてもう一度お試しください'); return }
+    setSession({ ...session, seats })
+    setRegSeats(String(seats))
+    setPublishErr('')
+  }
+
   async function saveStoreInfo() {
     if (!session) return
+    setInfoErr('')
+    if (!parseSeats(regSeats)) { setInfoErr('お店の席数を数字で入力してください（だいたいで大丈夫です）'); return }
     setGeocoding(true)
 
     let lat = session.lat || null
@@ -535,9 +566,10 @@ export default function StorePage() {
       address: regAddress,
       lat, lng,
     }).eq('code', session.code)
-    const seats = parseInt(regSeats, 10) > 0 ? parseInt(regSeats, 10) : null
+    const seats = parseSeats(regSeats)
     // 席数の列をまだ追加していない環境でも、ほかの項目は保存できるように別で送る
-    await supabase.from('stores').update({ seats }).eq('code', session.code)
+    const { error: seatsErr } = await supabase.from('stores').update({ seats }).eq('code', session.code)
+    if (seatsErr) setInfoErr('席数を保存できませんでした。時間をおいてもう一度お試しください')
 
     setSession({ ...session, name: regStoreName, area: regStoreArea, genre: regGenre, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng, seats })
     setGeocoding(false)
@@ -611,7 +643,7 @@ export default function StorePage() {
       <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:'32px 28px',width:'100%',maxWidth:380}}>
         <datalist id="area-list">{AREA_SUGGESTIONS.map(a=><option key={a} value={a}/>)}</datalist>
         <div style={{fontSize:22,fontWeight:800,color:'#f97316',textAlign:'center',marginBottom:20}}>新規登録</div>
-        {([['店舗名','text',regName,setRegName,'例：居酒屋 むらさき'],['エリア','text',regArea,setRegArea,'例：梅田'],['メールアドレス','email',regEmail,setRegEmail,'store@example.com'],['パスワード（8文字以上）','password',regPass,setRegPass,''],['パスワード（確認）','password',regPass2,setRegPass2,'']] as [string,string,string,any,string][]).map(([label,type,val,setter,ph]) => (
+        {([['店舗名','text',regName,setRegName,'例：居酒屋 むらさき'],['エリア','text',regArea,setRegArea,'例：梅田'],['お店の席数（だいたい）','number',regSignupSeats,setRegSignupSeats,'例：30'],['メールアドレス','email',regEmail,setRegEmail,'store@example.com'],['パスワード（8文字以上）','password',regPass,setRegPass,''],['パスワード（確認）','password',regPass2,setRegPass2,'']] as [string,string,string,any,string][]).map(([label,type,val,setter,ph]) => (
           <div key={label}>
             <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>{label}</label>
             <input type={type} value={val} onChange={e=>setter(e.target.value)} placeholder={ph} list={label==='エリア'?'area-list':undefined}
@@ -726,6 +758,18 @@ export default function StorePage() {
               </div>
             )}
 
+            {!session?.seats && (
+              <div style={{background:'#fff7ed',borderRadius:14,border:'1.5px solid #fdba74',padding:'14px',marginBottom:14}}>
+                <div style={{fontSize:13,color:'#333',fontWeight:700,marginBottom:4}}>お店の席数を入れてください</div>
+                <div style={{fontSize:12,color:'#666',lineHeight:1.7,marginBottom:10}}>お店の大きさに合わせて「余裕あり／空きあり／残りわずか」を決めるのに使います。だいたいで大丈夫です。</div>
+                <div style={{display:'flex',gap:8}}>
+                  <input type="number" inputMode="numeric" min={1} value={seatsDraft} onChange={e=>setSeatsDraft(e.target.value)} placeholder="例：30"
+                    style={{flex:1,padding:'11px 13px',border:'1px solid rgba(0,0,0,0.12)',borderRadius:10,fontSize:15,boxSizing:'border-box',background:'#fff'}}/>
+                  <button onClick={saveSeats} style={{flex:'none',padding:'0 18px',background:'#f97316',color:'#fff',border:'none',borderRadius:10,fontSize:14,fontWeight:700,cursor:'pointer'}}>保存</button>
+                </div>
+                {seatsMsg && <div style={{fontSize:12,color:'#ef4444',marginTop:8}}>{seatsMsg}</div>}
+              </div>
+            )}
             {!photoUrl && (
               <div style={{background:'#fff',borderRadius:14,border:'1px solid rgba(0,0,0,0.08)',padding:'12px 14px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}>
                 <div style={{flex:1,fontSize:12,color:'#666',lineHeight:1.7}}><b style={{color:'#333'}}>お店の写真がまだありません</b><br/>写真があると、お客さんの画面で目に留まりやすくなります。</div>
@@ -839,7 +883,7 @@ export default function StorePage() {
                 <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>お店の席数（だいたい）</label>
                 <input type="number" inputMode="numeric" min={1} value={regSeats} onChange={e=>setRegSeats(e.target.value)} placeholder="例：30"
                   style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,boxSizing:'border-box'}}/>
-                <div style={{fontSize:11,color:'#888',marginTop:4}}>入れておくと、お店の大きさに合わせて「余裕あり／空きあり／残りわずか」を決めます</div>
+                <div style={{fontSize:11,color:'#888',marginTop:4}}>必須。お店の大きさに合わせて「余裕あり／空きあり／残りわずか」を決めるのに使います</div>
               </div>
               <div style={{marginBottom:0}}>
                 <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>住所（近い順の並べ替えに使用）</label>
@@ -867,6 +911,7 @@ export default function StorePage() {
             <button onClick={saveStoreInfo} disabled={geocoding} style={{width:'100%',padding:14,background:geocoding?'#ccc':'#1a1a1a',color:'#fff',border:'none',borderRadius:18,fontSize:15,fontWeight:700,cursor:geocoding?'not-allowed':'pointer'}}>
               {geocoding ? 'GPS座標を取得中...' : 'この内容で保存する'}
             </button>
+            {infoErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:12}}>{infoErr}</div>}
             {saveNotice && <div style={{background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:10,padding:'12px 16px',fontSize:13,color:'#15803d',textAlign:'center',marginTop:12}}>✓ 保存しました</div>}
           </div>
         )}
