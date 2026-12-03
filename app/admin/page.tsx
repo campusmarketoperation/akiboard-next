@@ -1,7 +1,83 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../../lib/supabase'
+import st from './admin.module.css'
+
+const PRICE = 1980 // 月額（税抜）
+const GENRE_ICONS: Record<string, string> = { izakaya: '🍺', bar: '🥂', restaurant: '🍽', ramen: '🍜', cafe: '☕', other: '🍴' }
+const GENRE_NAMES: Record<string, string> = { izakaya: '居酒屋', bar: 'バー', other: 'その他', restaurant: 'その他', ramen: 'その他', cafe: 'その他' }
+const STATUS_TEXT: Record<string, string> = { open: '◎ 余裕あり', some: '○ 空きあり', few: '△ 残りわずか', full: 'ただいま満席' }
+const LEGACY: Record<string, [string, string, number]> = { t2: ['2名席', '卓', 2], t4: ['4名席', '卓', 4], t6: ['6名以上', '卓', 6], tc: ['カウンター', '席', 1] }
+const DAY = 86400000
+
+type Tone = 'ok' | 'warn' | 'bad' | 'brand' | 'mute'
+const TONE: Record<Tone, string> = { ok: st.tOk, warn: st.tWarn, bad: st.tBad, brand: st.tBrand, mute: st.tMute }
+const BAR: Record<Tone, string> = { ok: '#16a34a', warn: '#f59e0b', bad: '#dc2626', brand: '#f97316', mute: '#cbbfb2' }
+
+// ---- 表示用の小さな関数 ------------------------------------------------------
+function md(d: string | Date) {
+  const x = new Date(d)
+  return `${x.getMonth() + 1}/${x.getDate()}`
+}
+function ago(d?: string | null) {
+  if (!d) return 'まだなし'
+  const days = Math.floor((Date.now() - new Date(d).getTime()) / DAY)
+  if (days <= 0) return '今日'
+  if (days === 1) return '昨日'
+  if (days < 30) return `${days}日前`
+  return md(d)
+}
+function seatLabel(s: any) {
+  const size = Number(s.size) || 1
+  if (s.kind === 'counter') return size > 1 ? `カウンター${size}名` : 'カウンター'
+  if (s.kind === 'zashiki') return `座敷${size}名`
+  if (s.kind === 'koshitsu') return `個室${size}名`
+  return `${size}名席`
+}
+function seatUnit(s: any) {
+  if (s.kind === 'counter') return (Number(s.size) || 1) > 1 ? '組' : '席'
+  return s.kind === 'koshitsu' ? '部屋' : '卓'
+}
+// お店に登録されている席（新しい形の配列／以前の形）
+function layoutRows(layout: any): { label: string; unit: string; count: number; seats: number }[] {
+  if (Array.isArray(layout)) {
+    return layout.filter((s: any) => Number(s.count) > 0)
+      .map((s: any) => ({ label: seatLabel(s), unit: seatUnit(s), count: Number(s.count), seats: (Number(s.size) || 1) * Number(s.count) }))
+  }
+  if (layout && typeof layout === 'object') {
+    return Object.entries(LEGACY).filter(([k]) => Number(layout[k]) > 0)
+      .map(([k, [label, unit, size]]) => ({ label, unit, count: Number(layout[k]), seats: size * Number(layout[k]) }))
+  }
+  return []
+}
+// 公開中の空き
+function vacText(tables: any) {
+  if (Array.isArray(tables)) return tables.filter((t: any) => Number(t.n) > 0).map((t: any) => `${t.label}${t.n}${t.unit}`).join('・')
+  if (tables && typeof tables === 'object') {
+    return Object.entries(tables).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${LEGACY[k]?.[0] || k}${n}${LEGACY[k]?.[1] || ''}`).join('・')
+  }
+  return ''
+}
+function minutesLeft(expiresAt: string) {
+  return Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 60000))
+}
+
+// 掲載料の状態
+type Bill = { key: 'paid' | 'cancel' | 'trial' | 'expired' | 'pastdue' | 'none'; label: string; tone: Tone; days: number }
+function billOf(b: any): Bill {
+  if (!b) return { key: 'none', label: '—', tone: 'mute', days: 0 }
+  const days = Math.ceil((new Date(b.trial_ends_at).getTime() - Date.now()) / DAY)
+  const hasCard = ['active', 'trialing'].includes(b.subscription_status)
+  if (b.subscription_status === 'past_due') return { key: 'pastdue', label: '支払いが止まっている', tone: 'bad', days }
+  if (hasCard && b.cancel_at) return { key: 'cancel', label: `解約予定 ${md(b.cancel_at)}`, tone: 'mute', days }
+  if (hasCard) return { key: 'paid', label: days > 0 ? `カード登録済み（${md(b.trial_ends_at)}から課金）` : '課金中', tone: 'ok', days }
+  if (days > 0) return { key: 'trial', label: `無料 あと${days}日`, tone: days <= 14 ? 'warn' : 'brand', days }
+  return { key: 'expired', label: '無料期間終了・未登録', tone: 'bad', days }
+}
+
+type Filter = 'all' | 'todo' | 'paid' | 'trial' | 'cancel' | 'expired'
+type Sort = 'new' | 'trial' | 'views' | 'published'
 
 export default function AdminPage() {
   const [authed, setAuthed] = useState(false)
@@ -11,15 +87,22 @@ export default function AdminPage() {
   const [passErr, setPassErr] = useState('')
 
   const [stores, setStores] = useState<any[]>([])
-  const [liveList, setLiveList] = useState<any[]>([])
-  const [search, setSearch] = useState('')
+  const [billing, setBilling] = useState<Record<string, any>>({})
+  const [recent, setRecent] = useState<any[]>([]) // 直近30日の公開
+  const [events, setEvents] = useState<any[]>([]) // 直近30日の表示・経路
   const [loading, setLoading] = useState(true)
-  const [deleteTarget, setDeleteTarget] = useState<any>(null)
-  const [detailTarget, setDetailTarget] = useState<any>(null)
-  const [billingMap, setBillingMap] = useState<Record<string, any>>({})
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null)
+
+  const [filter, setFilter] = useState<Filter>('all')
+  const [sort, setSort] = useState<Sort>('new')
+  const [search, setSearch] = useState('')
+  const [openCode, setOpenCode] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<null | { title: string; body: string; ok: string; danger?: boolean; typeToConfirm?: string; run: () => Promise<void> }>(null)
+  const [typed, setTyped] = useState('')
+  const [toast, setToast] = useState('')
 
   // 管理者かどうかは admins テーブル（RLSで本人の行だけ読める）で判定。
-  // 画面の表示切り替えだけでなく、データの読み書き自体も RLS の is_admin() で守られている。
+  // データの読み書き自体も RLS の is_admin() で守られている。
   async function checkAdmin(userId: string) {
     const { data } = await supabase.from('admins').select('user_id').eq('user_id', userId).maybeSingle()
     return !!data
@@ -40,53 +123,171 @@ export default function AdminPage() {
     if (!authed) return
     const channel = supabase
       .channel('admin-live')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'live_statuses' }, () => fetchLive())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'live_statuses' }, () => fetchRecent())
       .subscribe()
-    return () => { supabase.removeChannel(channel) }
+    const t = setInterval(() => fetchAll(true), 60000)
+    return () => { supabase.removeChannel(channel); clearInterval(t) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed])
 
-  async function fetchAll() {
-    setLoading(true)
-    await Promise.all([fetchStores(), fetchLive()])
-    setLoading(false)
-  }
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(''), 2600)
+    return () => clearTimeout(t)
+  }, [toast])
 
+  async function fetchAll(quiet = false) {
+    if (!quiet) setLoading(true)
+    await Promise.all([fetchStores(), fetchRecent(), fetchEvents()])
+    setLoading(false)
+    setLoadedAt(new Date())
+  }
   async function fetchStores() {
     const { data } = await supabase.from('stores').select('*').order('created_at', { ascending: false })
     if (data) setStores(data)
     const { data: b, error } = await supabase.from('store_billing').select('*')
-    if (!error && b) setBillingMap(Object.fromEntries(b.map((r: any) => [r.store_code, r])))
+    if (!error && b) setBilling(Object.fromEntries(b.map((r: any) => [r.store_code, r])))
+  }
+  async function fetchRecent() {
+    const since = new Date(Date.now() - 30 * DAY).toISOString()
+    const { data } = await supabase.from('live_statuses').select('*').gt('created_at', since).order('created_at', { ascending: false }).limit(3000)
+    if (data) setRecent(data)
+  }
+  async function fetchEvents() {
+    const since = new Date(Date.now() - 30 * DAY).toISOString()
+    const { data, error } = await supabase.from('live_events').select('store_code, kind, created_at').gt('created_at', since).limit(20000)
+    if (!error && data) setEvents(data)
   }
 
-  function billingLabel(code: string): [string, string] {
-    const b = billingMap[code]
-    if (!b) return ['—', '#bbb']
-    if (['active', 'trialing'].includes(b.subscription_status) && b.cancel_at) {
-      const d = new Date(b.cancel_at)
-      return [`解約予定 ${d.getMonth() + 1}/${d.getDate()}`, '#888']
-    }
-    if (['active', 'trialing'].includes(b.subscription_status)) return ['課金中', '#16a34a']
-    if (b.subscription_status === 'past_due') return ['支払い遅れ', '#dc2626']
-    const days = Math.ceil((new Date(b.trial_ends_at).getTime() - Date.now()) / 86400000)
-    return days > 0 ? [`無料 あと${days}日`, '#f97316'] : ['期限切れ', '#dc2626']
-  }
+  // ---- 集計 ------------------------------------------------------------------
+  const live = useMemo(() => recent.filter(r => r.status !== 'closed' && new Date(r.expires_at).getTime() > Date.now()), [recent])
+  const liveByCode = useMemo(() => {
+    const m: Record<string, any> = {}
+    live.forEach(r => { if (!m[r.store_code]) m[r.store_code] = r })
+    return m
+  }, [live])
 
-  async function fetchLive() {
-    const now = new Date().toISOString()
-    const { data } = await supabase
-      .from('live_statuses')
-      .select('*')
-      .gt('expires_at', now)
-      .neq('status', 'closed')
-      .order('created_at', { ascending: false })
-    if (data) setLiveList(data)
-  }
+  const perStore = useMemo(() => {
+    const m: Record<string, { lastPub: string | null; pubs30: number; views7: number; routes7: number; views30: number; routes30: number; history: any[] }> = {}
+    const get = (c: string) => (m[c] ||= { lastPub: null, pubs30: 0, views7: 0, routes7: 0, views30: 0, routes30: 0, history: [] })
+    recent.forEach(r => {
+      const x = get(r.store_code)
+      x.pubs30++
+      if (!x.lastPub || r.created_at > x.lastPub) x.lastPub = r.created_at
+      if (x.history.length < 6) x.history.push(r)
+    })
+    const week = Date.now() - 7 * DAY
+    events.forEach(e => {
+      const x = get(e.store_code)
+      const inWeek = new Date(e.created_at).getTime() > week
+      if (e.kind === 'view') { x.views30++; if (inWeek) x.views7++ }
+      if (e.kind === 'route') { x.routes30++; if (inWeek) x.routes7++ }
+    })
+    return m
+  }, [recent, events])
 
-  async function deleteStore(store: any) {
-    await supabase.from('live_statuses').delete().eq('store_code', store.code)
-    await supabase.from('stores').delete().eq('id', store.id)
-    setDeleteTarget(null)
-    fetchAll()
+  const rows = useMemo(() => stores.map(s => {
+    const bill = billOf(billing[s.code])
+    const seats = layoutRows(s.layout)
+    const ready = { photo: !!s.photo_url, place: !!(s.address || s.map_url), seats: seats.length > 0 }
+    const stat = perStore[s.code] || { lastPub: null, pubs30: 0, views7: 0, routes7: 0, views30: 0, routes30: 0, history: [] }
+    const ageDays = (Date.now() - new Date(s.created_at).getTime()) / DAY
+    // やること：kind ごとに、押せる操作が決まる
+    const todos: { text: string; tone: Tone; rank: number; kind: 'pay' | 'trial' | 'setup' | 'never' | 'full' }[] = []
+    if (bill.key === 'pastdue') todos.push({ text: 'カードの支払いが止まっています', tone: 'bad', rank: 0, kind: 'pay' })
+    if (bill.key === 'expired') todos.push({ text: '無料期間が終わり、空きを出せない状態です', tone: 'bad', rank: 1, kind: 'trial' })
+    if (bill.key === 'trial' && bill.days <= 14) todos.push({ text: `無料期間があと${bill.days}日。カードはまだ登録されていません`, tone: 'warn', rank: 2, kind: 'trial' })
+    const missing = [!ready.photo && '写真', !ready.place && '住所', !ready.seats && '席'].filter(Boolean)
+    if (missing.length) todos.push({ text: `登録が途中です（${missing.join('・')}がまだ）`, tone: 'warn', rank: 3, kind: 'setup' })
+    if (!stat.lastPub && ageDays >= 3) todos.push({ text: `登録から${Math.floor(ageDays)}日、まだ一度も空きを出していません`, tone: 'mute', rank: 4, kind: 'never' })
+    const lv = liveByCode[s.code]
+    if (lv && (lv.full_reports ?? 0) > 0) todos.push({ text: `公開中に「行ったら満席だった」が${lv.full_reports}件`, tone: 'bad', rank: 1, kind: 'full' })
+    todos.sort((a, b) => a.rank - b.rank)
+    return { s, bill, seats, ready, stat, todos, live: lv }
+  }), [stores, billing, perStore, liveByCode])
+
+  const kpi = useMemo(() => {
+    const paid = rows.filter(r => r.bill.key === 'paid').length
+    const trial = rows.filter(r => r.bill.key === 'trial').length
+    const views7 = rows.reduce((a, r) => a + r.stat.views7, 0)
+    const routes7 = rows.reduce((a, r) => a + r.stat.routes7, 0)
+    const pubStores7 = rows.filter(r => r.stat.lastPub && Date.now() - new Date(r.stat.lastPub).getTime() < 7 * DAY).length
+    return { paid, trial, views7, routes7, pubStores7 }
+  }, [rows])
+
+  // 1店につき1行。いちばん急ぐ理由で並べる
+  const todoList = useMemo(() => rows.filter(r => r.todos.length).sort((a, b) => a.todos[0].rank - b.todos[0].rank), [rows])
+
+  const counts: Record<Filter, number> = {
+    all: rows.length,
+    todo: rows.filter(r => r.todos.length).length,
+    paid: rows.filter(r => r.bill.key === 'paid').length,
+    trial: rows.filter(r => r.bill.key === 'trial').length,
+    cancel: rows.filter(r => r.bill.key === 'cancel').length,
+    expired: rows.filter(r => r.bill.key === 'expired' || r.bill.key === 'pastdue').length,
+  }
+  const q = search.trim()
+  const listed = rows
+    .filter(r => filter === 'all' || (filter === 'todo' ? r.todos.length > 0 : filter === 'expired' ? ['expired', 'pastdue'].includes(r.bill.key) : r.bill.key === filter))
+    .filter(r => !q || [r.s.name, r.s.area, r.s.code, r.s.email, r.s.address].some((v: any) => v && String(v).includes(q)))
+    .sort((a, b) => {
+      if (sort === 'trial') return (a.bill.key === 'trial' ? a.bill.days : 9999) - (b.bill.key === 'trial' ? b.bill.days : 9999)
+      if (sort === 'views') return b.stat.views7 - a.stat.views7
+      if (sort === 'published') return String(b.stat.lastPub || '').localeCompare(String(a.stat.lastPub || ''))
+      return String(b.s.created_at).localeCompare(String(a.s.created_at))
+    })
+
+  const open = openCode ? rows.find(r => r.s.code === openCode) : null
+
+  // ---- 操作 ------------------------------------------------------------------
+  function askExtend(code: string, name: string, days: number) {
+    setConfirm({
+      title: `無料期間を${days}日延ばしますか？`,
+      body: `「${name}」の無料期間を延ばします。カード登録済みのお店は Stripe 側の請求日は変わりません。`,
+      ok: `${days}日延ばす`,
+      run: async () => {
+        const b = billing[code]
+        const base = Math.max(Date.now(), b ? new Date(b.trial_ends_at).getTime() : 0)
+        const next = new Date(base + days * DAY).toISOString()
+        const { error } = await supabase.from('store_billing').update({ trial_ends_at: next, updated_at: new Date().toISOString() }).eq('store_code', code)
+        setToast(error ? '延ばせませんでした' : `無料期間を ${md(next)} まで延ばしました`)
+        fetchStores()
+      },
+    })
+  }
+  function askStop(row: any, name: string) {
+    setConfirm({
+      title: '公開を止めますか？',
+      body: `「${name}」の空き情報を、お客さんの画面から消します。`,
+      ok: '公開を止める',
+      danger: true,
+      run: async () => {
+        const { error } = await supabase.from('live_statuses').update({ status: 'closed' }).eq('id', row.id)
+        setToast(error ? '止められませんでした' : '公開を止めました')
+        fetchRecent()
+      },
+    })
+  }
+  function askDelete(s: any) {
+    setTyped('')
+    setConfirm({
+      title: 'お店を削除しますか？',
+      body: `「${s.name}」の登録と空き情報を消します。元に戻せません。続けるには店舗コード ${s.code} を入力してください。`,
+      ok: '削除する',
+      danger: true,
+      typeToConfirm: s.code,
+      run: async () => {
+        await supabase.from('live_statuses').delete().eq('store_code', s.code)
+        const { error } = await supabase.from('stores').delete().eq('id', s.id)
+        setToast(error ? '削除できませんでした' : '削除しました')
+        setOpenCode(null)
+        fetchAll(true)
+      },
+    })
+  }
+  function mailto(s: any, kind: 'trial' | 'setup' | 'general') {
+    const subject = kind === 'trial' ? 'AkiBoard 無料期間のご案内' : kind === 'setup' ? 'AkiBoard 登録のお手伝い' : 'AkiBoard について'
+    return `mailto:${s.email || ''}?subject=${encodeURIComponent(subject)}`
   }
 
   async function doLogin() {
@@ -102,218 +303,304 @@ export default function AdminPage() {
     setAuthed(true)
     fetchAll()
   }
-
   async function doLogout() {
     await supabase.auth.signOut()
     setAuthed(false)
     setStores([])
-    setLiveList([])
+    setRecent([])
   }
 
-  const filtered = stores.filter(s =>
-    !search || s.name?.includes(search) || s.area?.includes(search) || s.code?.includes(search) || s.email?.includes(search)
-  )
-
-  const STATUS_LABEL: Record<string, string> = { open: '◎ 余裕あり', some: '○ 空きあり', few: '△ 残りわずか' }
-  const STATUS_COLOR: Record<string, string> = { open: '#22c55e', some: '#f97316', few: '#ef4444' }
-
-  function timerRemain(expiresAt: string) {
-    return Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 60000))
-  }
-
-  if (checking) return (
-    <div style={{display:'flex',alignItems:'center',justifyContent:'center',minHeight:'100vh',background:'#f5f4f0',color:'#888',fontSize:13}}>読み込み中...</div>
-  )
+  // ---- 画面 ------------------------------------------------------------------
+  if (checking) return <div className={st.page}><div className={st.loginWrap}><span className={st.small}>読み込み中...</span></div></div>
 
   if (!authed) return (
-    <div style={{display:'flex',alignItems:'center',justifyContent:'center',minHeight:'100vh',background:'#f5f4f0',padding:24}}>
-      <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:'32px 28px',width:'100%',maxWidth:360,textAlign:'center'}}>
-        <div style={{fontSize:20,fontWeight:800,color:'#f97316',marginBottom:4}}>AkiBoard</div>
-        <div style={{fontSize:11,background:'#1a1a1a',color:'#fff',display:'inline-block',padding:'2px 10px',borderRadius:20,marginBottom:24,fontWeight:600}}>ADMIN</div>
-        <div>
-          <label style={{fontSize:12,color:'#888',display:'block',textAlign:'left',marginBottom:6}}>管理者メールアドレス</label>
-          <input type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)}
-            style={{width:'100%',padding:'11px 14px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,marginBottom:14,boxSizing:'border-box'}}/>
-          <label style={{fontSize:12,color:'#888',display:'block',textAlign:'left',marginBottom:6}}>パスワード</label>
-          <input type="password" autoComplete="current-password" value={pass} onChange={e=>setPass(e.target.value)}
-            onKeyDown={e=>e.key==='Enter'&&doLogin()}
-            placeholder="パスワードを入力"
-            style={{width:'100%',padding:'11px 14px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,marginBottom:14,boxSizing:'border-box'}}/>
-          <button onClick={doLogin} style={{width:'100%',padding:13,background:'#1a1a1a',color:'#fff',border:'none',borderRadius:10,fontSize:15,fontWeight:700,cursor:'pointer'}}>ログイン</button>
-          {passErr && <div style={{color:'#ef4444',fontSize:12,marginTop:10}}>{passErr}</div>}
+    <div className={st.page}>
+      <div className={st.loginWrap}>
+        <div className={st.login}>
+          <h1>AkiBoard</h1>
+          <p>運営の管理画面</p>
+          <label htmlFor="ad-email">管理者メールアドレス</label>
+          <input id="ad-email" type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)}/>
+          <label htmlFor="ad-pass">パスワード</label>
+          <input id="ad-pass" type="password" autoComplete="current-password" value={pass} onChange={e => setPass(e.target.value)} onKeyDown={e => e.key === 'Enter' && doLogin()}/>
+          <button onClick={doLogin}>ログイン</button>
+          {passErr && <div className={st.err}>{passErr}</div>}
         </div>
       </div>
     </div>
   )
 
+  const thumb = (s: any, big = false) => s.photo_url
+    ? <img src={s.photo_url} alt="" className={st.thumb} style={big ? { width: 52, height: 52 } : undefined}/>
+    : <span className={st.thumb}>{GENRE_ICONS[s.genre] || '🍴'}</span>
+
   return (
-    <div style={{fontFamily:'sans-serif',background:'#f5f4f0',minHeight:'100vh'}}>
-      {/* 詳細モーダル */}
-      {detailTarget && (
-        <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:200,display:'flex',alignItems:'center',justifyContent:'center',padding:24}} onClick={()=>setDetailTarget(null)}>
-          <div style={{background:'#fff',borderRadius:18,padding:28,width:'100%',maxWidth:420}} onClick={e=>e.stopPropagation()}>
-            <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:20}}>
-              <div style={{fontSize:16,fontWeight:700}}>{detailTarget.name}</div>
-              <button onClick={()=>setDetailTarget(null)} style={{background:'none',border:'none',fontSize:20,cursor:'pointer',color:'#888'}}>×</button>
-            </div>
-            {detailTarget.photo_url && (
-              <img src={detailTarget.photo_url} alt="宣材写真" style={{width:'100%',height:180,objectFit:'cover',borderRadius:12,marginBottom:16}}/>
-            )}
-            {[
-              ['店舗コード', detailTarget.code],
-              ['エリア', detailTarget.area],
-              ['最寄り駅', detailTarget.access || '—'],
-              ['住所', detailTarget.address || '—'],
-              ['メール', detailTarget.email || '—'],
-              ['登録日', new Date(detailTarget.created_at).toLocaleDateString('ja-JP')],
-            ].map(([label, val]) => (
-              <div key={label} style={{display:'flex',gap:12,padding:'10px 0',borderBottom:'1px solid rgba(0,0,0,0.06)'}}>
-                <div style={{fontSize:12,color:'#888',minWidth:80}}>{label}</div>
-                <div style={{fontSize:13,fontWeight:500,flex:1,wordBreak:'break-all'}}>{val}</div>
-              </div>
-            ))}
-            {detailTarget.map_url && (
-              <a href={detailTarget.map_url} target="_blank" rel="noreferrer"
-                style={{display:'block',marginTop:16,padding:'12px',background:'#f97316',color:'#fff',borderRadius:10,textAlign:'center',fontSize:13,fontWeight:700,textDecoration:'none'}}>
-                📍 Googleマップで確認
-              </a>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 削除確認モーダル */}
-      {deleteTarget && (
-        <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:200,display:'flex',alignItems:'center',justifyContent:'center',padding:24}}>
-          <div style={{background:'#fff',borderRadius:18,padding:28,width:'100%',maxWidth:360}}>
-            <div style={{fontSize:16,fontWeight:700,marginBottom:8}}>店舗を削除しますか？</div>
-            <div style={{fontSize:13,color:'#888',marginBottom:20}}>「{deleteTarget.name}」（{deleteTarget.code}）を削除します。この操作は取り消せません。</div>
-            <div style={{display:'flex',gap:10}}>
-              <button onClick={()=>setDeleteTarget(null)} style={{flex:1,padding:12,background:'#f5f4f0',border:'none',borderRadius:10,fontSize:14,cursor:'pointer'}}>キャンセル</button>
-              <button onClick={()=>deleteStore(deleteTarget)} style={{flex:1,padding:12,background:'#ef4444',color:'#fff',border:'none',borderRadius:10,fontSize:14,fontWeight:700,cursor:'pointer'}}>削除する</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <header style={{background:'#fff',borderBottom:'1px solid rgba(0,0,0,0.08)',padding:'0 20px',position:'sticky',top:0,zIndex:100}}>
-        <div style={{maxWidth:1000,margin:'0 auto',display:'flex',alignItems:'center',justifyContent:'space-between',height:56}}>
-          <div style={{display:'flex',alignItems:'center',gap:10}}>
-            <span style={{fontSize:18,fontWeight:800,color:'#f97316'}}>AkiBoard</span>
-            <span style={{fontSize:10,background:'#1a1a1a',color:'#fff',padding:'2px 8px',borderRadius:20,fontWeight:600}}>ADMIN</span>
-          </div>
-          <div style={{display:'flex',gap:10,alignItems:'center'}}>
-            <button onClick={fetchAll} style={{fontSize:12,color:'#f97316',border:'1px solid #f97316',padding:'5px 12px',borderRadius:20,background:'none',cursor:'pointer'}}>更新</button>
-            <a href="/" style={{fontSize:12,color:'#888',border:'1px solid rgba(0,0,0,0.08)',padding:'5px 12px',borderRadius:20,textDecoration:'none'}}>お客さん画面</a>
-            <button onClick={doLogout} style={{fontSize:12,color:'#888',background:'none',border:'none',cursor:'pointer'}}>ログアウト</button>
+    <div className={st.page}>
+      <header className={st.header}>
+        <div className={st.headerInner}>
+          <div className={st.brand}><b>AkiBoard</b><span>運営</span></div>
+          <div className={st.headerActions}>
+            {loadedAt && <span className={st.updated}>{loadedAt.getHours()}:{String(loadedAt.getMinutes()).padStart(2, '0')} 時点</span>}
+            <button className={st.ghost} onClick={() => fetchAll()}>更新</button>
+            <a className={`${st.ghost} ${st.hideNarrow}`} href="/" target="_blank" rel="noreferrer">お客さん画面</a>
+            <button className={st.ghost} onClick={doLogout}>ログアウト</button>
           </div>
         </div>
       </header>
 
-      <div style={{maxWidth:1000,margin:'0 auto',padding:20}}>
-
-        {/* 統計カード */}
-        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:12,marginBottom:20}}>
-          {[
-            ['登録店舗数', stores.length, '#f97316'],
-            ['今夜公開中', liveList.length, '#22c55e'],
-            ['今月の新規', stores.filter(s => new Date(s.created_at).getMonth() === new Date().getMonth()).length, '#3b82f6'],
-            ['公開率', stores.length > 0 ? Math.round(liveList.length / stores.length * 100) + '%' : '0%', '#8b5cf6'],
-          ].map(([label, val, color]) => (
-            <div key={label as string} style={{background:'#fff',borderRadius:16,border:'1px solid rgba(0,0,0,0.08)',padding:18}}>
-              <div style={{fontSize:11,color:'#888',fontWeight:500,textTransform:'uppercase',letterSpacing:'0.08em',marginBottom:8}}>{label as string}</div>
-              <div style={{fontSize:30,fontWeight:800,color: color as string}}>{val as string|number}</div>
-            </div>
-          ))}
+      <main className={st.main}>
+        {/* 数字 */}
+        <div className={st.kpis}>
+          <div className={`${st.kpi} ${st.kpiMain}`}>
+            <div className={st.label}>月の掲載料（カード登録済み）</div>
+            <div className={`${st.value} ${st.num}`}>{(kpi.paid * PRICE).toLocaleString()}<small>円</small></div>
+            <div className={st.note}>{kpi.paid}店 × {PRICE.toLocaleString()}円（税抜）</div>
+          </div>
+          <div className={st.kpi}>
+            <div className={st.label}>掲載店</div>
+            <div className={`${st.value} ${st.num}`}>{rows.length}<small>店</small></div>
+            <div className={st.note}>無料期間中 {kpi.trial}店</div>
+          </div>
+          <div className={st.kpi}>
+            <div className={st.label}>いま公開中</div>
+            <div className={`${st.value} ${st.num}`} style={{ color: '#15803d' }}>{Object.keys(liveByCode).length}<small>店</small></div>
+            <div className={st.note}>7日で{kpi.pubStores7}店が公開</div>
+          </div>
+          <div className={st.kpi}>
+            <div className={st.label}>表示（7日）</div>
+            <div className={`${st.value} ${st.num}`}>{kpi.views7.toLocaleString()}<small>回</small></div>
+            <div className={st.note}>お客さんの画面に出た回数</div>
+          </div>
+          <div className={st.kpi}>
+            <div className={st.label}>経路（7日）</div>
+            <div className={`${st.value} ${st.num}`} style={{ color: '#c2410c' }}>{kpi.routes7.toLocaleString()}<small>回</small></div>
+            <div className={st.note}>「経路を見る」が押された回数</div>
+          </div>
         </div>
 
-        {/* 公開中の店舗 */}
-        <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',marginBottom:16}}>
-          <div style={{padding:'14px 20px',borderBottom:'1px solid rgba(0,0,0,0.06)',display:'flex',alignItems:'center',justifyContent:'space-between'}}>
-            <div>
-              <div style={{fontSize:14,fontWeight:700}}>今夜公開中の店舗</div>
-              <div style={{fontSize:11,color:'#888'}}>リアルタイム更新</div>
-            </div>
+        {/* 要対応 */}
+        <section className={st.section}>
+          <div className={st.sectionHead}>
+            <div><h2>やること</h2><p>連絡したほうがいいお店から順に並べています</p></div>
           </div>
-          {liveList.length === 0 ? (
-            <div style={{padding:32,textAlign:'center',color:'#888',fontSize:13}}>現在公開中の店舗はありません</div>
+          {loading ? <div className={st.empty}>読み込み中...</div> : todoList.length === 0 ? (
+            <div className={st.allClear}>いま対応が必要なお店はありません</div>
           ) : (
-            <div style={{padding:'12px 20px',display:'flex',flexDirection:'column',gap:10}}>
-              {liveList.map(s => (
-                <div key={s.id} style={{display:'flex',alignItems:'center',gap:12,padding:'10px 14px',background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:12}}>
-                  <div style={{width:8,height:8,borderRadius:'50%',background:'#22c55e',flexShrink:0,animation:'pulse 1.5s infinite'}}/>
-                  <div style={{flex:1}}>
-                    <div style={{fontSize:13,fontWeight:700}}>{s.store_name}</div>
-                    <div style={{fontSize:11,color:'#888'}}>{s.area} / {s.from_time}〜{s.to_time}</div>
+            <div className={st.todo}>
+              {todoList.slice(0, 12).map(r => {
+                const top = r.todos[0]
+                const kinds = r.todos.map(t => t.kind)
+                const mailKind = kinds.includes('trial') ? 'trial' : kinds.includes('setup') ? 'setup' : 'general'
+                return (
+                  <div key={r.s.id} className={st.todoRow}>
+                    <span className={st.todoBar} style={{ background: BAR[top.tone] }}/>
+                    <div className={st.todoText}>
+                      <b onClick={() => setOpenCode(r.s.code)}>{r.s.name}</b> <span className={st.code}>{r.s.code}</span>
+                      {r.todos.map((t, i) => <div key={i}>{t.text}</div>)}
+                    </div>
+                    <div className={st.todoActions}>
+                      {kinds.includes('pay') && billing[r.s.code]?.stripe_customer_id && (
+                        <a className={st.btn} target="_blank" rel="noreferrer" href={`https://dashboard.stripe.com/customers/${billing[r.s.code].stripe_customer_id}`}>Stripeで見る</a>
+                      )}
+                      {r.s.email && kinds.some(k => k !== 'full') && <a className={st.btn} href={mailto(r.s, mailKind as any)}>メールする</a>}
+                      {kinds.includes('trial') && <button className={st.btn} onClick={() => askExtend(r.s.code, r.s.name, 30)}>30日延ばす</button>}
+                      <button className={`${st.btn} ${st.btnBrand}`} onClick={() => setOpenCode(r.s.code)}>開く</button>
+                    </div>
                   </div>
-                  <span style={{fontSize:12,fontWeight:600,color:STATUS_COLOR[s.status]||'#22c55e'}}>{STATUS_LABEL[s.status]||'空きあり'}</span>
-                  <span style={{fontSize:11,color:'#16a34a',background:'#dcfce7',padding:'3px 10px',borderRadius:20,fontWeight:600}}>残{timerRemain(s.expires_at)}分</span>
+                )
+              })}
+              {todoList.length > 12 && <div className={st.todoRow}><span/><div className={st.small}>ほか{todoList.length - 12}件は、下の一覧の「やることあり」で見られます</div><span/></div>}
+            </div>
+          )}
+        </section>
+
+        {/* 公開中 */}
+        <section className={st.section}>
+          <div className={st.sectionHead}>
+            <div><h2>いま公開中</h2><p>お店が空きを出すと、すぐここに出ます</p></div>
+          </div>
+          {Object.keys(liveByCode).length === 0 ? (
+            <div className={st.empty}>いま公開中のお店はありません</div>
+          ) : (
+            <div className={st.liveGrid}>
+              {Object.values(liveByCode).map((l: any) => {
+                const store = stores.find(s => s.code === l.store_code) || { name: l.store_name, genre: l.genre, photo_url: l.photo_url, code: l.store_code }
+                const left = minutesLeft(l.expires_at)
+                const tone: Tone = l.status === 'full' ? 'mute' : l.status === 'few' ? 'bad' : l.status === 'some' ? 'brand' : 'ok'
+                return (
+                  <div key={l.id} className={st.liveCard}>
+                    <div className={st.liveTop} onClick={() => setOpenCode(l.store_code)}>
+                      {thumb({ ...store, photo_url: store.photo_url || l.photo_url }, true)}
+                      <div style={{ minWidth: 0 }}>
+                        <div className={st.liveName}>{l.store_name}</div>
+                        <div className={st.liveMeta}>{l.area}・{l.from_time}〜{l.to_time}</div>
+                      </div>
+                    </div>
+                    <div className={st.liveBody}>
+                      <span className={`${st.badge} ${TONE[tone]}`}>{STATUS_TEXT[l.status] || '空きあり'}</span>{' '}
+                      {l.status !== 'full' && <span className={st.vac}>{vacText(l.tables) || '—'}</span>}
+                      {(l.full_reports ?? 0) > 0 && <div style={{ marginTop: 6 }}><span className={`${st.badge} ${st.tBad}`}>満席だった報告 {l.full_reports}件</span></div>}
+                      {l.memo && <div className={st.small} style={{ marginTop: 6 }}>{l.memo}</div>}
+                    </div>
+                    <div className={st.liveFoot}>
+                      <span className={st.num}>あと{left}分で消える・表示{perStore[l.store_code]?.views7 ?? 0}</span>
+                      <button className={`${st.btn} ${st.btnDanger}`} onClick={() => askStop(l, l.store_name)}>止める</button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* お店一覧 */}
+        <section className={st.section}>
+          <div className={st.sectionHead}>
+            <div><h2>お店</h2><p>行を押すと、詳しい情報と操作が出ます</p></div>
+          </div>
+          <div className={st.toolbar}>
+            <div className={st.chips}>
+              {([['all', 'すべて'], ['todo', 'やることあり'], ['paid', 'カード登録済み'], ['trial', '無料期間中'], ['cancel', '解約予定'], ['expired', '止まっている']] as [Filter, string][]).map(([k, l]) => (
+                <button key={k} className={`${st.chip} ${filter === k ? st.chipOn : ''}`} onClick={() => setFilter(k)}>{l}<b className={st.num}>{counts[k]}</b></button>
+              ))}
+            </div>
+            <select className={st.select} value={sort} onChange={e => setSort(e.target.value as Sort)} aria-label="並べ替え">
+              <option value="new">登録が新しい順</option>
+              <option value="trial">無料の残りが少ない順</option>
+              <option value="views">表示が多い順（7日）</option>
+              <option value="published">最近公開した順</option>
+            </select>
+            <input className={st.search} value={search} onChange={e => setSearch(e.target.value)} placeholder="店名・エリア・コード・メールで探す"/>
+          </div>
+
+          {loading ? <div className={st.empty}>読み込み中...</div> : listed.length === 0 ? (
+            <div className={st.empty}>{rows.length === 0 ? 'まだ登録されたお店はありません' : '当てはまるお店はありません'}</div>
+          ) : (
+            <div className={st.list}>
+              <div className={st.listHead}><span>お店</span><span>掲載料</span><span>登録の状態</span><span>最後に公開</span><span>表示／経路（7日）</span><span/></div>
+              {listed.map(r => (
+                <div key={r.s.id} className={st.row} role="button" tabIndex={0} onClick={() => setOpenCode(r.s.code)} onKeyDown={e => e.key === 'Enter' && setOpenCode(r.s.code)}>
+                  <div className={st.storeCell}>
+                    {thumb(r.s)}
+                    <div style={{ minWidth: 0 }}>
+                      <div className={st.storeName}>{r.s.name} {r.live && <span className={`${st.badge} ${st.tOk}`}>公開中</span>}</div>
+                      <div className={st.storeSub}><span className={st.code}>{r.s.code}</span>　{r.s.area || '—'}・{GENRE_NAMES[r.s.genre] || 'その他'}</div>
+                    </div>
+                  </div>
+                  <div><span className={`${st.badge} ${TONE[r.bill.tone]}`}>{r.bill.label}</span></div>
+                  <div className={st.ready}>
+                    <span className={`${st.dot} ${r.ready.photo ? st.dotOn : ''}`}>写真</span>
+                    <span className={`${st.dot} ${r.ready.place ? st.dotOn : ''}`}>住所</span>
+                    <span className={`${st.dot} ${r.ready.seats ? st.dotOn : ''}`}>席</span>
+                  </div>
+                  <div className={st.small}><span className={st.cellLabel}>最後に公開</span>{ago(r.stat.lastPub)}</div>
+                  <div className={`${st.small} ${st.num}`}><span className={st.cellLabel}>表示／経路</span>{r.stat.views7}／{r.stat.routes7}</div>
+                  <div className={st.small} style={{ textAlign: 'right' }}>›</div>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </section>
+      </main>
 
-        {/* 登録店舗一覧 */}
-        <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden'}}>
-          <div style={{padding:'14px 20px',borderBottom:'1px solid rgba(0,0,0,0.06)',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap'}}>
-            <div>
-              <div style={{fontSize:14,fontWeight:700}}>登録店舗一覧</div>
-              <div style={{fontSize:11,color:'#888'}}>{filtered.length}件</div>
+      {/* お店の詳しい情報 */}
+      {open && (
+        <div className={st.overlay} onClick={() => setOpenCode(null)}>
+          <aside className={st.panel} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={`${open.s.name}の詳しい情報`}>
+            <div className={st.panelHead}>
+              <div><b>{open.s.name}</b> <span className={st.code}>{open.s.code}</span></div>
+              <button className={st.close} onClick={() => setOpenCode(null)} aria-label="閉じる">×</button>
             </div>
-            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="店名・エリア・コードで検索"
-              style={{padding:'8px 12px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:13,width:220,boxSizing:'border-box'}}/>
-          </div>
+            <div className={st.panelBody}>
+              {open.s.photo_url && <img src={open.s.photo_url} alt="" className={st.hero}/>}
 
-          {loading ? (
-            <div style={{padding:32,textAlign:'center',color:'#888',fontSize:13}}>読み込み中...</div>
-          ) : filtered.length === 0 ? (
-            <div style={{padding:32,textAlign:'center',color:'#888',fontSize:13}}>登録店舗がありません</div>
-          ) : (
-            <div style={{overflowX:'auto'}}>
-              <table style={{width:'100%',borderCollapse:'collapse'}}>
-                <thead>
-                  <tr style={{background:'#f9f8f5'}}>
-                    {['店舗コード','店舗名','エリア','メールアドレス','登録日','掲載料','公開中',''].map(h => (
-                      <th key={h} style={{padding:'10px 16px',textAlign:'left',fontSize:11,fontWeight:600,color:'#888',textTransform:'uppercase',letterSpacing:'0.08em',borderBottom:'1px solid rgba(0,0,0,0.06)',whiteSpace:'nowrap'}}>{h}</th>
+              <div className={st.box}>
+                <h3>掲載料</h3>
+                <div style={{ marginBottom: 10 }}><span className={`${st.badge} ${TONE[open.bill.tone]}`}>{open.bill.label}</span></div>
+                <dl className={st.kv}>
+                  <dt>無料期間</dt><dd>{billing[open.s.code] ? `${md(billing[open.s.code].trial_ends_at)} まで` : '—'}</dd>
+                  {billing[open.s.code]?.cancel_at && <><dt>解約日</dt><dd>{md(billing[open.s.code].cancel_at)}</dd></>}
+                  {billing[open.s.code]?.stripe_customer_id && <><dt>Stripe</dt><dd><a href={`https://dashboard.stripe.com/customers/${billing[open.s.code].stripe_customer_id}`} target="_blank" rel="noreferrer" style={{ color: '#c2410c' }}>お客さまの画面を開く</a></dd></>}
+                </dl>
+                <div className={st.actions} style={{ marginTop: 12 }}>
+                  <button className={st.btn} onClick={() => askExtend(open.s.code, open.s.name, 30)}>無料を30日延ばす</button>
+                  <button className={st.btn} onClick={() => askExtend(open.s.code, open.s.name, 90)}>90日延ばす</button>
+                </div>
+              </div>
+
+              <div className={st.box}>
+                <h3>反響</h3>
+                <div className={st.stats3}>
+                  <div><b className={st.num}>{open.stat.views7}</b><span>表示（7日）</span></div>
+                  <div><b className={st.num} style={{ color: '#c2410c' }}>{open.stat.routes7}</b><span>経路（7日）</span></div>
+                  <div><b className={st.num}>{open.stat.pubs30}</b><span>公開回数（30日）</span></div>
+                </div>
+                <div className={st.small} style={{ marginTop: 8, textAlign: 'center' }}>30日では 表示{open.stat.views30}回・経路{open.stat.routes30}回</div>
+              </div>
+
+              <div className={st.box}>
+                <h3>お店の情報</h3>
+                <dl className={st.kv}>
+                  <dt>エリア</dt><dd>{open.s.area || '—'}・{GENRE_NAMES[open.s.genre] || 'その他'}</dd>
+                  <dt>最寄り駅</dt><dd>{open.s.access || '—'}</dd>
+                  <dt>住所</dt><dd>{open.s.address || '—'}</dd>
+                  <dt>席</dt><dd>{open.seats.length ? `${open.seats.map(x => `${x.label}×${x.count}${x.unit}`).join('・')}（約${open.seats.reduce((a, x) => a + x.seats, 0)}席）` : '—'}</dd>
+                  <dt>メール</dt><dd>{open.s.email ? <a href={mailto(open.s, 'general')} style={{ color: '#c2410c' }}>{open.s.email}</a> : '—'}</dd>
+                  <dt>登録日</dt><dd>{new Date(open.s.created_at).toLocaleDateString('ja-JP')}</dd>
+                </dl>
+                {(open.s.address || open.s.map_url) && (
+                  <a className={st.btn} style={{ display: 'inline-block', marginTop: 12 }} target="_blank" rel="noreferrer"
+                    href={open.s.map_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${open.s.name} ${open.s.address}`)}`}>Googleマップで場所を見る</a>
+                )}
+              </div>
+
+              <div className={st.box}>
+                <h3>最近の公開</h3>
+                {open.stat.history.length === 0 ? <div className={st.small}>直近30日の公開はありません</div> : (
+                  <ul className={st.history}>
+                    {open.stat.history.map((h: any) => (
+                      <li key={h.id}>
+                        <span>{md(h.created_at)} {new Date(h.created_at).getHours()}:{String(new Date(h.created_at).getMinutes()).padStart(2, '0')}</span>
+                        <span style={{ color: '#6f655d', textAlign: 'right' }}>{h.status === 'full' ? 'ただいま満席' : (vacText(h.tables) || '—')}</span>
+                      </li>
                     ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map(s => {
-                    const isLive = liveList.some(l => l.store_code === s.code)
-                    return (
-                      <tr key={s.id} style={{borderBottom:'1px solid rgba(0,0,0,0.04)'}}>
-                        <td style={{padding:'12px 16px'}}>
-                          <span style={{fontFamily:'monospace',fontSize:12,fontWeight:700,background:'#fff7ed',color:'#f97316',padding:'3px 10px',borderRadius:20}}>{s.code}</span>
-                        </td>
-                        <td style={{padding:'12px 16px',fontSize:13,fontWeight:500}}>{s.name}</td>
-                        <td style={{padding:'12px 16px',fontSize:13,color:'#888'}}>{s.area}</td>
-                        <td style={{padding:'12px 16px',fontSize:12,color:'#888'}}>{s.email || '—'}</td>
-                        <td style={{padding:'12px 16px',fontSize:12,color:'#888',whiteSpace:'nowrap'}}>{new Date(s.created_at).toLocaleDateString('ja-JP')}</td>
-                        <td style={{padding:'12px 16px',fontSize:12,fontWeight:600,whiteSpace:'nowrap',color:billingLabel(s.code)[1]}}>{billingLabel(s.code)[0]}</td>
-                        <td style={{padding:'12px 16px'}}>
-                          {isLive
-                            ? <span style={{fontSize:11,fontWeight:600,color:'#22c55e',background:'#f0fdf4',padding:'3px 10px',borderRadius:20}}>● 公開中</span>
-                            : <span style={{fontSize:11,color:'#bbb'}}>—</span>
-                          }
-                        </td>
-                        <td style={{padding:'12px 16px'}}>
-                          <div style={{display:'flex',gap:6}}>
-                            <button onClick={()=>setDetailTarget(s)} style={{fontSize:11,color:'#3b82f6',background:'none',border:'1px solid #93c5fd',padding:'4px 10px',borderRadius:20,cursor:'pointer'}}>詳細</button>
-                            <button onClick={()=>setDeleteTarget(s)} style={{fontSize:11,color:'#ef4444',background:'none',border:'1px solid #fca5a5',padding:'4px 10px',borderRadius:20,cursor:'pointer'}}>削除</button>
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                  </ul>
+                )}
+                {open.live && (
+                  <div className={st.actions} style={{ marginTop: 10 }}>
+                    <button className={`${st.btn} ${st.btnDanger}`} onClick={() => askStop(open.live, open.s.name)}>いまの公開を止める</button>
+                  </div>
+                )}
+              </div>
 
-      </div>
+              <div style={{ textAlign: 'right' }}>
+                <button className={`${st.btn} ${st.btnDanger}`} onClick={() => askDelete(open.s)}>このお店を削除</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {confirm && (
+        <div className={st.dialogWrap} onClick={() => setConfirm(null)}>
+          <div className={st.dialog} onClick={e => e.stopPropagation()} role="alertdialog" aria-modal="true">
+            <h4>{confirm.title}</h4>
+            <p>{confirm.body}</p>
+            {confirm.typeToConfirm && <input value={typed} onChange={e => setTyped(e.target.value)} placeholder={confirm.typeToConfirm} aria-label="店舗コード"/>}
+            <div className={st.dialogBtns}>
+              <button onClick={() => setConfirm(null)}>やめる</button>
+              <button
+                disabled={!!confirm.typeToConfirm && typed.trim() !== confirm.typeToConfirm}
+                onClick={async () => { const c = confirm; setConfirm(null); await c.run() }}
+                style={{ background: confirm.danger ? '#c0262d' : '#231d19', color: '#fff', borderColor: 'transparent', opacity: confirm.typeToConfirm && typed.trim() !== confirm.typeToConfirm ? 0.4 : 1 }}>
+                {confirm.ok}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className={st.toast}>{toast}</div>}
     </div>
   )
 }
