@@ -482,6 +482,8 @@ export default function StorePage() {
   // 請求テーブルがまだない（null）・読み込み中（undefined）は止めない
   const blocked = !!billing && !subscribed && trialDaysLeft <= 0
   const endLabel = trialEnds ? `${trialEnds.getMonth() + 1}月${trialEnds.getDate()}日` : ''
+  const cancelAt = billing?.cancel_at ? new Date(billing.cancel_at) : null
+  const cancelLabel = cancelAt ? `${cancelAt.getMonth() + 1}月${cancelAt.getDate()}日` : ''
 
   const counter = (k: string, l: string, u: string, val: number, onMinus: () => void, onPlus: () => void) => (
     <div key={k} style={{display:'flex',alignItems:'center',gap:12,padding:'8px 0',borderBottom:'1px solid rgba(0,0,0,0.05)'}}>
@@ -608,9 +610,9 @@ export default function StorePage() {
                   <button onClick={()=>openBilling('checkout')} disabled={billingBusy} style={{width:'100%',padding:16,background:'#f97316',color:'#fff',border:'none',borderRadius:14,fontSize:16,fontWeight:800,cursor:'pointer'}}>{billingBusy ? '開いています...' : 'カードを登録する'}</button>
                 </div>
               ) : subscribed ? (
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:12,color:'#15803d',background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:12,padding:'8px 12px',marginBottom:14}}>
-                  <span>{billing.subscription_status === 'past_due' ? 'お支払いが確認できていません。カードを確認してください' : (trialDaysLeft > 0 ? `カード登録済み（${endLabel}までは無料）` : 'カード登録済み')}</span>
-                  <button onClick={()=>openBilling('portal')} disabled={billingBusy} style={{background:'none',border:'none',color:'#15803d',textDecoration:'underline',fontSize:12,cursor:'pointer'}}>お支払いの管理</button>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,fontSize:12,color:cancelAt?'#555':'#15803d',background:cancelAt?'#f5f4f0':'#f0fdf4',border:`1px solid ${cancelAt?'rgba(0,0,0,0.08)':'#bbf7d0'}`,borderRadius:12,padding:'8px 12px',marginBottom:14}}>
+                  <span>{billing.subscription_status === 'past_due' ? 'お支払いが確認できていません。カードを確認してください' : cancelAt ? `解約済み（${cancelLabel}まで使えます。それ以降の請求はありません）` : (trialDaysLeft > 0 ? `カード登録済み（${endLabel}までは無料）` : 'カード登録済み')}</span>
+                  <button onClick={()=>openBilling('portal')} disabled={billingBusy} style={{flex:'none',background:'none',border:'none',color:cancelAt?'#555':'#15803d',textDecoration:'underline',fontSize:12,cursor:'pointer'}}>{cancelAt ? '解約を取り消す' : 'お支払いの管理'}</button>
                 </div>
               ) : (
                 <div style={{background:trialDaysLeft<=7?'#fff7ed':'#fff',border:`1px solid ${trialDaysLeft<=7?'#fdba74':'rgba(0,0,0,0.08)'}`,borderRadius:14,padding:'12px 14px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}>
