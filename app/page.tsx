@@ -40,6 +40,15 @@ function updatedLabel(expiresAt?: string): string {
   return ''
 }
 // お店向けの反響の記録。同じ人が同じ公開を何度見ても1回と数える
+// 経路のリンク：お店が入れたURL → 住所 → 座標 → 店名とエリア、の順で作る（どのお店でも必ず出す）
+function routeHref(s: any): string {
+  if (s?.map_url) return s.map_url
+  const q = s?.address ? `${s.store_name || ''} ${s.address}`
+    : (s?.lat && s?.lng) ? `${s.lat},${s.lng}`
+    : `${s?.store_name || ''} ${s?.area || ''}`
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q.trim())}`
+}
+
 function logEvent(id: string, kind: 'view' | 'route') {
   try {
     const key = `akiboard_ev_${kind}_${id}`
@@ -276,8 +285,8 @@ export default function Home() {
               )}
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                 <span style={{fontSize:12,color:'#888'}}>{timeLabel(s.from_time)}〜{timeLabel(s.to_time)} 受付{updatedLabel(s.expires_at) && <span style={{color:'#bbb',marginLeft:8}}>{updatedLabel(s.expires_at)}</span>}</span>
-                {(s.map_url || (s.lat && s.lng)) && (
-                  <a href={s.map_url || `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lng}`} target="_blank" rel="noreferrer" onClick={e => { e.stopPropagation(); logEvent(s.id, 'route') }}
+                {(
+                  <a href={routeHref(s)} target="_blank" rel="noreferrer" onClick={e => { e.stopPropagation(); logEvent(s.id, 'route') }}
                     style={{background:'#f97316',color:'#fff',padding:'8px 16px',borderRadius:20,fontSize:13,fontWeight:700,textDecoration:'none'}}>
                     📍 経路を見る
                   </a>
@@ -344,8 +353,8 @@ export default function Home() {
                   </div>
                 )}
 
-                {(detail.map_url || (detail.lat && detail.lng)) && (
-                  <a href={detail.map_url || `https://www.google.com/maps/search/?api=1&query=${detail.lat},${detail.lng}`} target="_blank" rel="noreferrer"
+                {(
+                  <a href={routeHref(detail)} target="_blank" rel="noreferrer"
                     onClick={() => logEvent(detail.id, 'route')}
                     style={{display:'block',marginTop:20,textAlign:'center',background:'#f97316',color:'#fff',padding:'14px',borderRadius:14,fontSize:16,fontWeight:800,textDecoration:'none'}}>
                     📍 経路を見る（Googleマップ）
