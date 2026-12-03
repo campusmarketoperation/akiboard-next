@@ -70,6 +70,15 @@ export default function Home() {
   const [sortByDistance, setSortByDistance] = useState(false)
   const [reported, setReported] = useState<string[]>([])
   const [reportMsg, setReportMsg] = useState<Record<string, string>>({})
+  const [detail, setDetail] = useState<any>(null)
+
+  // 詳しい画面は Esc でも閉じられる
+  useEffect(() => {
+    if (!detail) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setDetail(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [detail])
 
   useEffect(() => {
     fetchStores()
@@ -125,6 +134,10 @@ export default function Home() {
 
   function formatTables(tables: any) {
     if (!tables) return ''
+    // 新しい形：お店ごとに決めた席 [{ label, unit, n }]
+    if (Array.isArray(tables)) {
+      return tables.filter((t: any) => Number(t.n) > 0).map((t: any) => `${t.label} ${t.n}${t.unit}`).join(' / ')
+    }
     return Object.entries(tables)
       .filter(([, v]) => (v as number) > 0)
       .map(([k, v]) => `${TABLE_LABELS[k]} ${v}${TABLE_UNITS[k]}`)
@@ -219,7 +232,9 @@ export default function Home() {
 
         <div style={{display:'flex',flexDirection:'column',gap:12}}>
           {filtered.map((s: any) => (
-            <div key={s.id} style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',opacity:(s.status === 'full' || minutesSinceUpdate(s.expires_at) >= STALE_MIN) ? 0.55 : 1}}>
+            <div key={s.id} onClick={() => setDetail(s)} role="button" tabIndex={0} aria-label={`${s.store_name}の詳しい情報を見る`}
+              onKeyDown={e => { if (e.key === 'Enter') setDetail(s) }}
+              style={{cursor:'pointer',background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',opacity:(s.status === 'full' || minutesSinceUpdate(s.expires_at) >= STALE_MIN) ? 0.55 : 1}}>
               {s.photo_url && (
                 <div style={{width:'100%',height:160,overflow:'hidden'}}>
                   <img src={s.photo_url} alt={s.store_name} style={{width:'100%',height:'100%',objectFit:'cover'}}/>
@@ -262,13 +277,14 @@ export default function Home() {
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                 <span style={{fontSize:12,color:'#888'}}>{timeLabel(s.from_time)}〜{timeLabel(s.to_time)} 受付{updatedLabel(s.expires_at) && <span style={{color:'#bbb',marginLeft:8}}>{updatedLabel(s.expires_at)}</span>}</span>
                 {(s.map_url || (s.lat && s.lng)) && (
-                  <a href={s.map_url || `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lng}`} target="_blank" rel="noreferrer" onClick={() => logEvent(s.id, 'route')}
+                  <a href={s.map_url || `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lng}`} target="_blank" rel="noreferrer" onClick={e => { e.stopPropagation(); logEvent(s.id, 'route') }}
                     style={{background:'#f97316',color:'#fff',padding:'8px 16px',borderRadius:20,fontSize:13,fontWeight:700,textDecoration:'none'}}>
                     📍 経路を見る
                   </a>
                 )}
               </div>
-              <div style={{marginTop:10,textAlign:'right'}}>
+              <div style={{marginTop:10,display:'flex',justifyContent:'space-between',alignItems:'center'}} onClick={e => e.stopPropagation()}>
+                <button onClick={() => setDetail(s)} style={{fontSize:12,color:'#f97316',fontWeight:700,background:'none',border:'none',cursor:'pointer',padding:0}}>お店の詳しい情報 ›</button>
                 {reportMsg[s.id]
                   ? <span style={{fontSize:11,color:'#888'}}>{reportMsg[s.id]}</span>
                   : s.status !== 'full' && !reported.includes(String(s.id)) && (
@@ -279,6 +295,67 @@ export default function Home() {
             </div>
           ))}
         </div>
+
+        {detail && (
+          <div onClick={() => setDetail(null)} style={{position:'fixed',inset:0,background:'rgba(20,16,12,0.55)',zIndex:50,display:'flex',alignItems:'flex-end',justifyContent:'center'}}>
+            <div role="dialog" aria-modal="true" aria-label={`${detail.store_name}の詳しい情報`} onClick={e => e.stopPropagation()}
+              style={{background:'#fff',width:'100%',maxWidth:560,maxHeight:'92vh',overflowY:'auto',borderRadius:'20px 20px 0 0',position:'relative'}}>
+              <button onClick={() => setDetail(null)} aria-label="閉じる" style={{position:'absolute',top:10,right:10,zIndex:2,width:36,height:36,borderRadius:'50%',border:'none',background:'rgba(255,255,255,0.92)',fontSize:20,cursor:'pointer',boxShadow:'0 1px 4px rgba(0,0,0,0.15)'}}>×</button>
+              {detail.photo_url ? (
+                <img src={detail.photo_url} alt={detail.store_name} style={{width:'100%',height:260,objectFit:'cover',display:'block'}}/>
+              ) : (
+                <div style={{height:120,background:'#fff7ed',display:'flex',alignItems:'center',justifyContent:'center',fontSize:44}}>{GENRE_ICONS[detail.genre] || '🍴'}</div>
+              )}
+              <div style={{padding:'18px 20px 28px'}}>
+                <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:12}}>
+                  <div>
+                    <div style={{fontSize:20,fontWeight:800,lineHeight:1.4}}>{detail.store_name}</div>
+                    <div style={{fontSize:13,color:'#888',marginTop:2}}>{detail.area}</div>
+                  </div>
+                  <div style={{fontSize:14,fontWeight:700,color:STATUS_COLORS[detail.status]||'#22c55e',whiteSpace:'nowrap',marginTop:4}}>{STATUS_LABELS[detail.status]||'空きあり'}</div>
+                </div>
+
+                <div style={{marginTop:14,background:'#fff7ed',borderRadius:12,padding:'12px 14px'}}>
+                  {detail.status === 'full'
+                    ? <div style={{fontSize:14,fontWeight:700,color:'#666'}}>いまは満席です</div>
+                    : <><div style={{fontSize:12,color:'#9a3412',marginBottom:2}}>いま空いている席</div><div style={{fontSize:15,fontWeight:800,color:'#c2410c',lineHeight:1.6}}>{formatTables(detail.tables)}</div></>}
+                  <div style={{fontSize:12,color:'#7c5a3a',marginTop:4}}>{timeLabel(detail.from_time)}〜{timeLabel(detail.to_time)} 受付{updatedLabel(detail.expires_at) ? `　${updatedLabel(detail.expires_at)}` : ''}</div>
+                  {detail.memo && <div style={{fontSize:13,color:'#444',marginTop:6}}>{detail.memo}</div>}
+                </div>
+
+                {Array.isArray(detail.tables) && detail.tables.length > 0 && (
+                  <div style={{marginTop:18}}>
+                    <div style={{fontSize:13,fontWeight:700,color:'#333',marginBottom:6}}>席の種類</div>
+                    <div style={{display:'flex',flexWrap:'wrap',gap:6}}>
+                      {detail.tables.map((t: any) => (
+                        <span key={t.id} style={{fontSize:12,padding:'5px 10px',borderRadius:20,border:'1px solid rgba(0,0,0,0.1)',color:Number(t.n)>0?'#c2410c':'#999',background:Number(t.n)>0?'#fff7ed':'#fafafa'}}>
+                          {t.label}{Number(t.n) > 0 ? `　空き${t.n}${t.unit}` : '　空きなし'}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(detail.address || detail.access) && (
+                  <div style={{marginTop:18}}>
+                    <div style={{fontSize:13,fontWeight:700,color:'#333',marginBottom:6}}>場所</div>
+                    {detail.access && <div style={{fontSize:14,color:'#333',marginBottom:2}}>{detail.access}</div>}
+                    {detail.address && <div style={{fontSize:13,color:'#666'}}>{detail.address}</div>}
+                  </div>
+                )}
+
+                {(detail.map_url || (detail.lat && detail.lng)) && (
+                  <a href={detail.map_url || `https://www.google.com/maps/search/?api=1&query=${detail.lat},${detail.lng}`} target="_blank" rel="noreferrer"
+                    onClick={() => logEvent(detail.id, 'route')}
+                    style={{display:'block',marginTop:20,textAlign:'center',background:'#f97316',color:'#fff',padding:'14px',borderRadius:14,fontSize:16,fontWeight:800,textDecoration:'none'}}>
+                    📍 経路を見る（Googleマップ）
+                  </a>
+                )}
+                <div style={{fontSize:11,color:'#999',marginTop:12,lineHeight:1.7}}>空き状況はお店が出している目安です。予約はできません。直接お店へ向かってください。</div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <section style={{marginTop:40,padding:'20px 4px',borderTop:'1px solid rgba(0,0,0,0.08)',color:'#666',fontSize:13,lineHeight:1.8}}>
           <h2 style={{fontSize:15,fontWeight:700,color:'#333',margin:'0 0 6px'}}>AkiBoardについて</h2>

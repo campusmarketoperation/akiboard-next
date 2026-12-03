@@ -4,35 +4,104 @@ import emailjs from '@emailjs/browser'
 import { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 
-const TABLE_LABELS: Record<string, string> = {t2:'2名席',t4:'4名席',t6:'6名以上',tc:'カウンター'}
-const TABLE_UNITS: Record<string, string> = {t2:'卓',t4:'卓',t6:'卓',tc:'席'}
 const GENRES: [string, string][] = [['izakaya','居酒屋'],['bar','バー'],['ramen','ラーメン'],['cafe','カフェ'],['restaurant','レストラン'],['other','その他']]
 const AREA_SUGGESTIONS = ['梅田','北新地','中崎町','福島','天満','難波','心斎橋']
 const FROM_TIMES = ['11:00','12:00','13:00','14:00','15:00','16:00','17:00','17:30','18:00','18:30','19:00','19:30','20:00','20:30','21:00','21:30','22:00','22:30','23:00','24:00']
 const TO_TIMES = ['14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00','22:30','23:00','23:30','24:00','25:00','26:00','27:00','28:00','29:00']
-const TABLE_ROWS: [string, string, string][] = [['t2','2名席','卓'],['t4','4名席','卓'],['t6','6名以上','卓'],['tc','カウンター','席']]
-type Tables = { t2: number; t4: number; t6: number; tc: number }
-const EMPTY_TABLES: Tables = { t2: 0, t4: 0, t6: 0, tc: 0 }
-// 残りの席数から「余裕あり／空きあり／残りわずか」を自動で決める（カウンターは2席で1卓と数える）
-// 空いている席の数（だいたい）
-function freeSeats(t: Tables) {
-  return (t.t2 || 0) * 2 + (t.t4 || 0) * 4 + (t.t6 || 0) * 6 + (t.tc || 0)
+// ---- お店の席 ---------------------------------------------------------------
+// お店ごとに「何名の、どんな席が、いくつあるか」を自由に決められる
+type SeatKind = 'table' | 'counter' | 'zashiki' | 'koshitsu'
+type Seat = { id: string; kind: SeatKind; size: number; count: number }
+type Vac = Record<string, number> // 席の id → いま空いている数
+const KINDS: [SeatKind, string][] = [['table', 'テーブル'], ['counter', 'カウンター'], ['zashiki', '座敷'], ['koshitsu', '個室']]
+// 以前の固定の席（2名席・4名席・6名以上・カウンター）
+const LEGACY: Record<string, [SeatKind, number]> = { t2: ['table', 2], t4: ['table', 4], t6: ['table', 6], tc: ['counter', 1] }
+
+function seatLabel(s: Seat) {
+  if (s.kind === 'counter') return 'カウンター'
+  if (s.kind === 'zashiki') return `座敷${s.size}名`
+  if (s.kind === 'koshitsu') return `個室${s.size}名`
+  return `${s.size}名席`
 }
-// お店の席数が分かっていれば「全体の何割が空いているか」で判断する。
+function seatUnit(s: Seat) {
+  return s.kind === 'counter' ? '席' : s.kind === 'koshitsu' ? '部屋' : '卓'
+}
+function seatsPer(s: Seat) {
+  return s.kind === 'counter' ? 1 : Math.max(1, s.size || 1)
+}
+function toNum(v: any, max = 200) {
+  const n = parseInt(String(v ?? '').replace(/[０-９]/g, d => String('０１２３４５６７８９'.indexOf(d))).replace(/[^0-9]/g, ''), 10)
+  return n > 0 ? Math.min(n, max) : 0
+}
+function cleanSeat(s: any): Seat {
+  const kind: SeatKind = KINDS.some(([k]) => k === s?.kind) ? s.kind : 'table'
+  return { id: String(s?.id || newId()), kind, size: kind === 'counter' ? 1 : Math.max(1, toNum(s?.size, 50) || 2), count: toNum(s?.count) }
+}
+function newId() {
+  return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+}
+// 保存されている席（新しい形の配列／以前の形のオブジェクト）を、席の一覧にそろえる
+function normalizeLayout(raw: any): Seat[] {
+  if (Array.isArray(raw)) return raw.map(cleanSeat).filter(s => s.count > 0)
+  if (raw && typeof raw === 'object') {
+    return Object.entries(LEGACY)
+      .map(([id, [kind, size]]) => ({ id, kind, size, count: toNum(raw[id]) }))
+      .filter(s => s.count > 0)
+  }
+  return []
+}
+function hasLayout(raw: any) {
+  return normalizeLayout(raw).length > 0
+}
+function capacityOf(items: Seat[]) {
+  return items.reduce((a, s) => a + seatsPer(s) * s.count, 0)
+}
+const DEFAULT_LAYOUT: Seat[] = [
+  { id: 't2', kind: 'table', size: 2, count: 0 },
+  { id: 't4', kind: 'table', size: 4, count: 0 },
+  { id: 'tc', kind: 'counter', size: 1, count: 0 },
+]
+function editorItems(raw: any): Seat[] {
+  const items = normalizeLayout(raw)
+  return items.length ? items : DEFAULT_LAYOUT.map(s => ({ ...s }))
+}
+function cleanLayout(items: Seat[]): Seat[] {
+  return items.map(cleanSeat).filter(s => s.count > 0)
+}
+// 公開中の空き（新しい形の配列／以前の形のオブジェクト）を「id → 数」にそろえる
+function toVac(raw: any): Vac {
+  if (Array.isArray(raw)) return Object.fromEntries(raw.map((r: any) => [String(r.id), toNum(r.n)]))
+  if (raw && typeof raw === 'object') return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, toNum(v)]))
+  return {}
+}
+function anyVac(v: Vac) {
+  return Object.values(v).some(n => n > 0)
+}
+// お客さんの画面に出す形（ラベルと単位も一緒に保存する）
+function liveTables(v: Vac, items: Seat[]) {
+  return items.map(s => ({ id: s.id, label: seatLabel(s), unit: seatUnit(s), size: seatsPer(s), n: Math.min(v[s.id] || 0, s.count) }))
+}
+// 空いている席の数（だいたい）
+function freeOf(v: Vac, items: Seat[]) {
+  if (items.length) return items.reduce((a, s) => a + seatsPer(s) * (v[s.id] || 0), 0)
+  return Object.entries(v).reduce((a, [k, n]) => a + (LEGACY[k] ? (LEGACY[k][0] === 'counter' ? 1 : LEGACY[k][1]) : 2) * n, 0)
+}
+// お店の席の合計に対して、いま何割空いているかで「余裕あり／空きあり／残りわずか」を決める。
 // 20席の店で8席空きなら余裕あり、80席の店で8席空きなら残りわずか、になる。
-function statusFromTables(t: Tables, seats?: number | null): 'open' | 'some' | 'few' {
-  const free = freeSeats(t)
-  if (seats && seats > 0) {
-    const r = free / seats
+function statusFromVac(v: Vac, items: Seat[]): 'open' | 'some' | 'few' {
+  const cap = capacityOf(items)
+  const free = freeOf(v, items)
+  if (cap > 0) {
+    const r = free / cap
     return r >= 0.3 ? 'open' : r >= 0.12 ? 'some' : 'few'
   }
-  const n = (t.t2 || 0) + (t.t4 || 0) + (t.t6 || 0) + Math.ceil((t.tc || 0) / 2)
-  return n >= 4 ? 'open' : n >= 2 ? 'some' : 'few'
+  return free >= 10 ? 'open' : free >= 4 ? 'some' : 'few'
+}
+function vacSummary(v: Vac, items: Seat[]) {
+  if (items.length) return items.filter(s => (v[s.id] || 0) > 0).map(s => `${seatLabel(s)}${v[s.id]}${seatUnit(s)}`).join('・')
+  return Object.entries(v).filter(([, n]) => n > 0).map(([k, n]) => k).join('・')
 }
 const STATUS_TEXT: Record<string, string> = { open: '◎ 余裕あり', some: '○ 空きあり', few: '△ 残りわずか', full: 'ただいま満席' }
-function tablesSummary(t: Tables) {
-  return TABLE_ROWS.filter(([k]) => (t as any)[k] > 0).map(([k, l, u]) => `${l}${(t as any)[k]}${u}`).join('・')
-}
 function timeLabel(t: string) {
   const [h, m] = t.split(':').map(Number)
   return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
@@ -47,40 +116,43 @@ function routeUrl(st: any): string {
   return ''
 }
 
-type LayoutDraft = Record<string, string>
-const EMPTY_DRAFT: LayoutDraft = { t2: '', t4: '', t6: '', tc: '' }
-function toNum(v: string) {
-  const n = parseInt(String(v ?? '').replace(/[０-９]/g, d => String('０１２３４５６７８９'.indexOf(d))).replace(/[^0-9]/g, ''), 10)
-  return n > 0 ? Math.min(n, 200) : 0
-}
-function draftToLayout(d: LayoutDraft): Tables {
-  return { t2: toNum(d.t2), t4: toNum(d.t4), t6: toNum(d.t6), tc: toNum(d.tc) }
-}
-function layoutToDraft(l: any): LayoutDraft {
-  if (!l) return { ...EMPTY_DRAFT }
-  return { t2: l.t2 ? String(l.t2) : '', t4: l.t4 ? String(l.t4) : '', t6: l.t6 ? String(l.t6) : '', tc: l.tc ? String(l.tc) : '' }
-}
-function hasLayout(l: any) {
-  return !!l && freeSeats({ ...EMPTY_TABLES, ...l }) > 0
-}
-
-// お店の席の内訳（2名席◯卓・4名席◯卓…）を入れる欄
-function LayoutInputs({ value, onChange }: { value: LayoutDraft; onChange: (v: LayoutDraft) => void }) {
-  const total = freeSeats(draftToLayout(value))
+// お店の席を決める欄：種類・人数・数を1行ずつ。行は増やしたり消したりできる
+function SeatEditor({ value, onChange }: { value: Seat[]; onChange: (v: Seat[]) => void }) {
+  const total = capacityOf(cleanLayout(value))
+  const set = (i: number, patch: Partial<Seat>) => onChange(value.map((s, j) => (j === i ? { ...s, ...patch } : s)))
+  const box = { padding: '8px 6px', border: '1px solid rgba(0,0,0,0.12)', borderRadius: 8, fontSize: 15, background: '#fff' } as const
   return (
     <div>
-      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
-        {TABLE_ROWS.map(([k, l, u]) => (
-          <label key={k} style={{display:'flex',alignItems:'center',gap:6,background:'#fff',border:'1px solid rgba(0,0,0,0.12)',borderRadius:10,padding:'6px 10px'}}>
-            <span style={{fontSize:13,color:'#333',flex:1,whiteSpace:'nowrap'}}>{l}</span>
-            <input type="number" inputMode="numeric" min={0} value={value[k]} placeholder="0"
-              onChange={e => onChange({ ...value, [k]: e.target.value })}
-              style={{width:48,padding:'6px 4px',border:'none',borderBottom:'1px solid #ddd',fontSize:16,textAlign:'right',background:'transparent'}}/>
-            <span style={{fontSize:12,color:'#888'}}>{u}</span>
-          </label>
-        ))}
+      {value.map((s, i) => (
+        <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+          <select value={s.kind} onChange={e => set(i, { kind: e.target.value as SeatKind, size: e.target.value === 'counter' ? 1 : (s.kind === 'counter' ? 2 : s.size) })}
+            aria-label="席の種類" style={{ ...box, flex: '1 1 auto', minWidth: 0 }}>
+            {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          {s.kind !== 'counter' ? (
+            <span style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}>
+              <input type="number" inputMode="numeric" min={1} value={s.size || ''} onChange={e => set(i, { size: toNum(e.target.value, 50) })}
+                aria-label={`${seatLabel(s)}の人数`} style={{ ...box, width: 46, textAlign: 'right' }}/>
+              <span style={{ fontSize: 12, color: '#666' }}>名</span>
+            </span>
+          ) : <span style={{ flex: 'none', width: 62 }}/>}
+          <span style={{ fontSize: 12, color: '#999', flex: 'none' }}>×</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}>
+            <input type="number" inputMode="numeric" min={0} value={s.count || ''} placeholder="0" onChange={e => set(i, { count: toNum(e.target.value) })}
+              aria-label={`${seatLabel(s)}の数`} style={{ ...box, width: 50, textAlign: 'right' }}/>
+            <span style={{ fontSize: 12, color: '#666', width: 26 }}>{seatUnit(s)}</span>
+          </span>
+          <button onClick={() => onChange(value.filter((_, j) => j !== i))} aria-label={`${seatLabel(s)}を消す`}
+            style={{ flex: 'none', width: 30, height: 30, border: 'none', background: 'none', color: '#bbb', fontSize: 18, cursor: 'pointer' }}>×</button>
+        </div>
+      ))}
+      <button onClick={() => onChange([...value, { id: newId(), kind: 'table', size: 2, count: 0 }])}
+        style={{ background: 'none', border: '1px dashed #f97316', color: '#f97316', borderRadius: 10, padding: '8px 12px', fontSize: 13, fontWeight: 700, cursor: 'pointer', width: '100%' }}>
+        ＋ 席の種類を足す
+      </button>
+      <div style={{ fontSize: 12, color: total > 0 ? '#555' : '#aaa', marginTop: 6 }}>
+        {total > 0 ? `合計 約${total}席` : '例：「テーブル 2名 × 4卓」「カウンター × 8席」「個室 6名 × 1部屋」'}
       </div>
-      <div style={{fontSize:12,color:total>0?'#555':'#aaa',marginTop:6}}>{total > 0 ? `合計 約${total}席` : 'ないものは0のままで大丈夫です'}</div>
     </div>
   )
 }
@@ -89,7 +161,7 @@ export default function StorePage() {
   const [screen, setScreen] = useState<'loading'|'login'|'register'|'verify'|'complete'|'app'>('loading')
   const [session, setSession] = useState<any>(null)
   const [liveStatus, setLiveStatus] = useState<any>(null)
-  const [tables, setTables] = useState({t2:0,t4:0,t6:0,tc:0})
+  const [tables, setTables] = useState<Vac>({})
   const [fromTime, setFromTime] = useState('21:00')
   const [toTime, setToTime] = useState('25:00')
   const [memo, setMemo] = useState('')
@@ -97,7 +169,7 @@ export default function StorePage() {
   const [tab, setTab] = useState<'publish'|'register'>('publish')
   const [timerMin, setTimerMin] = useState(60)
   const [publishing, setPublishing] = useState(false)
-  const [lastValues, setLastValues] = useState<{ tables: Tables; fromTime: string; toTime: string; memo: string } | null>(null)
+  const [lastValues, setLastValues] = useState<{ tables: Vac; fromTime: string; toTime: string; memo: string } | null>(null)
   const [undoRow, setUndoRow] = useState<any>(null)
   const [showHomeTip, setShowHomeTip] = useState(false)
   const [billing, setBilling] = useState<any>(undefined) // undefined=読み込み中, null=請求テーブル未設定
@@ -115,7 +187,7 @@ export default function StorePage() {
   // 新規登録フォーム
   const [regName, setRegName] = useState('')
   const [regArea, setRegArea] = useState('')
-  const [signupLayout, setSignupLayout] = useState<LayoutDraft>({ ...EMPTY_DRAFT })
+  const [signupLayout, setSignupLayout] = useState<Seat[]>(() => editorItems(null))
   const [regEmail, setRegEmail] = useState('')
   const [regPass, setRegPass] = useState('')
   const [regPass2, setRegPass2] = useState('')
@@ -129,12 +201,12 @@ export default function StorePage() {
   const [regAddress, setRegAddress] = useState('')
   const [photoUrl, setPhotoUrl] = useState('')
   const [regGenre, setRegGenre] = useState('izakaya')
-  const [regLayout, setRegLayout] = useState<LayoutDraft>({ ...EMPTY_DRAFT })
+  const [regLayout, setRegLayout] = useState<Seat[]>(() => editorItems(null))
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoMsg, setPhotoMsg] = useState('')
   const [saveNotice, setSaveNotice] = useState(false)
   const [infoErr, setInfoErr] = useState('')
-  const [layoutDraft, setLayoutDraft] = useState<LayoutDraft>({ ...EMPTY_DRAFT })
+  const [layoutDraft, setLayoutDraft] = useState<Seat[]>(() => editorItems(null))
   const [seatsMsg, setSeatsMsg] = useState('')
   const [geocoding, setGeocoding] = useState(false)
 
@@ -214,14 +286,14 @@ export default function StorePage() {
       .order('created_at', { ascending: false })
       .limit(5)
     // 「満席」だけを出した回は席の数が0なので飛ばす
-    const last = data && (data.find((d: any) => Object.values({ ...EMPTY_TABLES, ...(d.tables || {}) }).some((v: any) => v > 0)) || data[0])
+    const last = data && (data.find((d: any) => anyVac(toVac(d.tables))) || data[0])
     if (!last) return
-    const t: Tables = { ...EMPTY_TABLES, ...(last.tables || {}) }
+    const t = toVac(last.tables)
     setTables(t)
     if (last.from_time) setFromTime(last.from_time)
     if (last.to_time) setToTime(last.to_time)
     setMemo(last.memo || '')
-    if (Object.values(t).some(v => v > 0)) {
+    if (anyVac(t)) {
       setLastValues({ tables: t, fromTime: last.from_time || fromTime, toTime: last.to_time || toTime, memo: last.memo || '' })
     }
   }
@@ -233,7 +305,8 @@ export default function StorePage() {
   function applyStore(row: any) {
     const s = { code: row.code, name: row.name, area: row.area, genre: row.genre || 'izakaya', mapUrl: row.map_url, access: row.access, address: row.address, lat: row.lat, lng: row.lng, storePhotoUrl: row.photo_url, seats: row.seats ?? null, layout: row.layout ?? null }
     setSession(s)
-    setRegLayout(layoutToDraft(row.layout))
+    setRegLayout(editorItems(row.layout))
+    setLayoutDraft(editorItems(row.layout))
     setRegStoreName(row.name || '')
     setRegStoreArea(row.area || '')
     setRegAccess(row.access || '')
@@ -267,9 +340,9 @@ export default function StorePage() {
         code, name: meta.store_name, area: meta.area, email: user.email, genre: 'izakaya', owner_id: user.id
       }).select().single()
       if (!error && created) {
-        const layout = meta.layout ? { ...EMPTY_TABLES, ...meta.layout } : null
-        if (layout && freeSeats(layout) > 0) {
-          const seats = freeSeats(layout)
+        const layout = normalizeLayout(meta.layout)
+        if (layout.length) {
+          const seats = capacityOf(layout)
           await supabase.from('stores').update({ layout, seats }).eq('code', code)
           created.layout = layout
           created.seats = seats
@@ -312,7 +385,7 @@ export default function StorePage() {
 
   async function doRegister() {
     if (!regName || !regArea) { setRegErr('店舗名とエリアを入力してください'); return }
-    if (freeSeats(draftToLayout(signupLayout)) <= 0) { setRegErr('お店の席（2名席が何卓、など）を入れてください'); return }
+    if (cleanLayout(signupLayout).length === 0) { setRegErr('お店の席（2名席が何卓、など）を入れてください'); return }
     if (!regEmail.includes('@')) { setRegErr('正しいメールアドレスを入力してください'); return }
     if (regPass.length < 8) { setRegErr('パスワードは8文字以上にしてください'); return }
     if (regPass !== regPass2) { setRegErr('パスワードが一致しません'); return }
@@ -322,7 +395,7 @@ export default function StorePage() {
       email: regEmail.trim(),
       password: regPass,
       options: {
-        data: { store_name: regName, area: regArea, layout: draftToLayout(signupLayout) },
+        data: { store_name: regName, area: regArea, layout: cleanLayout(signupLayout) },
         emailRedirectTo: `${window.location.origin}/store`,
       },
     })
@@ -354,7 +427,17 @@ export default function StorePage() {
     return fields
   }
 
-  async function publish(v?: { tables: Tables; fromTime: string; toTime: string; memo: string }) {
+  // お客さんの詳しい画面に出す住所・最寄り駅も一緒に保存する（列がまだない環境では、それ以外だけ保存）
+  async function insertLive(row: Record<string, any>) {
+    const extra = { address: session?.address || null, access: session?.access || null }
+    const res = await supabase.from('live_statuses').insert({ ...row, ...extra }).select().single()
+    if (res.error && /address|access/.test(res.error.message || '')) {
+      return await supabase.from('live_statuses').insert(row).select().single()
+    }
+    return res
+  }
+
+  async function publish(v?: { tables: Vac; fromTime: string; toTime: string; memo: string }) {
     if (!session || publishing) return
     if (blocked) { setPublishErr('無料期間が終わっています。カードを登録すると公開できます'); return }
     if (!hasLayout(session.layout)) { setPublishErr('先に、上の「お店の席」を入れてください'); return }
@@ -362,7 +445,7 @@ export default function StorePage() {
     if (Object.values(t).every(n => n === 0)) { setPublishErr('空いている席を1つ以上入れてください'); return }
     setPublishing(true)
     setPublishErr('')
-    const { data, error } = await supabase.from('live_statuses').insert({
+    const { data, error } = await insertLive({
       store_code: session.code,
       store_name: session.name,
       area: session.area,
@@ -371,13 +454,13 @@ export default function StorePage() {
       lat: session.lat || null,
       lng: session.lng || null,
       photo_url: session.storePhotoUrl || null,
-      tables: t,
+      tables: liveTables(t, seatItems()),
       from_time: v ? v.fromTime : fromTime,
       to_time: v ? v.toTime : toTime,
       memo: v ? v.memo : memo,
-      status: statusFromTables(t, capacity()),
+      status: statusFromVac(t, seatItems()),
       expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    }).select().single()
+    })
     setPublishing(false)
     if (!error && data) {
       setLiveStatus(data)
@@ -389,12 +472,13 @@ export default function StorePage() {
   // 公開中に席が埋まったら −、増えたら ＋。0になったら自動で公開をやめる
   async function adjustLive(key: string, d: number) {
     if (!liveStatus) return
-    const cur: Tables = { ...EMPTY_TABLES, ...(liveStatus.tables || {}) }
-    const next = { ...cur, [key]: Math.max(0, Math.min(maxFor(key), (cur as any)[key] + d)) } as Tables
+    const cur = toVac(liveStatus.tables)
+    const next: Vac = { ...cur, [key]: Math.max(0, Math.min(maxFor(key), (cur[key] || 0) + d)) }
     if (Object.values(next).every(n => n === 0)) { await closeLive(); return }
-    setLiveStatus({ ...liveStatus, tables: next, status: statusFromTables(next, capacity()) })
+    const rows = liveTables(next, seatItems())
+    setLiveStatus({ ...liveStatus, tables: rows, status: statusFromVac(next, seatItems()) })
     const { data } = await supabase.from('live_statuses')
-      .update({ tables: next, status: statusFromTables(next, capacity()), ...freshFields() })
+      .update({ tables: rows, status: statusFromVac(next, seatItems()), ...freshFields() })
       .eq('id', liveStatus.id).select().single()
     if (data) setLiveStatus(data)
   }
@@ -433,7 +517,7 @@ export default function StorePage() {
     if (!hasLayout(session.layout)) { setPublishErr('先に、上の「お店の席」を入れてください'); return }
     setPublishing(true)
     setPublishErr('')
-    const { data } = await supabase.from('live_statuses').insert({
+    const { data } = await insertLive({
       store_code: session.code,
       store_name: session.name,
       area: session.area,
@@ -442,13 +526,13 @@ export default function StorePage() {
       lat: session.lat || null,
       lng: session.lng || null,
       photo_url: session.storePhotoUrl || null,
-      tables: EMPTY_TABLES,
+      tables: liveTables({}, seatItems()),
       from_time: fromTime,
       to_time: toTime,
       memo: '',
       status: 'full',
       expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    }).select().single()
+    })
     setPublishing(false)
     if (data) setLiveStatus(data)
     else setPublishErr('出せませんでした。通信状況を確認して、もう一度押してください')
@@ -457,14 +541,14 @@ export default function StorePage() {
   // 満席 → 席が空いた。席の数が残っていればそのまま空きありに戻す。なければ入力画面へ
   async function reopenFromFull() {
     if (!liveStatus) return
-    const t: Tables = { ...EMPTY_TABLES, ...(liveStatus.tables || {}) }
-    if (Object.values(t).every(n => n === 0)) {
+    const t = toVac(liveStatus.tables)
+    if (!anyVac(t)) {
       const id = liveStatus.id
       setLiveStatus(null)
       await supabase.from('live_statuses').update({ status: 'closed' }).eq('id', id)
       return
     }
-    const st = statusFromTables(t, capacity())
+    const st = statusFromVac(t, seatItems())
     setLiveStatus({ ...liveStatus, status: st })
     const { data } = await supabase.from('live_statuses')
       .update({ status: st, ...freshFields() }).eq('id', liveStatus.id).select().single()
@@ -475,8 +559,8 @@ export default function StorePage() {
     if (!undoRow) return
     const prev = undoRow
     setUndoRow(null)
-    const t: Tables = { ...EMPTY_TABLES, ...(prev.tables || {}) }
-    const fields: Record<string, any> = { status: statusFromTables(t, capacity()), expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+    const t = toVac(prev.tables)
+    const fields: Record<string, any> = { status: statusFromVac(t, seatItems()), expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
     if ('full_reports' in prev) fields.full_reports = 0
     const { data } = await supabase.from('live_statuses').update(fields).eq('id', prev.id).select().single()
     if (data) setLiveStatus(data)
@@ -569,21 +653,21 @@ export default function StorePage() {
 
   async function saveSeats() {
     if (!session) return
-    const layout = draftToLayout(layoutDraft)
-    const seats = freeSeats(layout)
+    const layout = cleanLayout(layoutDraft)
+    const seats = capacityOf(layout)
     if (seats <= 0) { setSeatsMsg('どれか1つ以上、数を入れてください'); return }
     setSeatsMsg('')
     const { error } = await supabase.from('stores').update({ layout, seats }).eq('code', session.code)
     if (error) { setSeatsMsg('保存できませんでした。時間をおいてもう一度お試しください'); return }
     setSession({ ...session, layout, seats })
-    setRegLayout(layoutToDraft(layout))
+    setRegLayout(editorItems(layout))
     setPublishErr('')
   }
 
   async function saveStoreInfo() {
     if (!session) return
     setInfoErr('')
-    if (freeSeats(draftToLayout(regLayout)) <= 0) { setInfoErr('お店の席（2名席が何卓、など）を入れてください'); return }
+    if (cleanLayout(regLayout).length === 0) { setInfoErr('お店の席（2名席が何卓、など）を入れてください'); return }
     if (!regAddress.trim() && !regMapUrl.trim()) { setInfoErr('住所を入力してください'); return }
     setGeocoding(true)
 
@@ -612,8 +696,8 @@ export default function StorePage() {
       address: regAddress,
       lat, lng,
     }).eq('code', session.code)
-    const layout = draftToLayout(regLayout)
-    const seats = freeSeats(layout)
+    const layout = cleanLayout(regLayout)
+    const seats = capacityOf(layout)
     // 席の列をまだ追加していない環境でも、ほかの項目は保存できるように別で送る
     const { error: seatsErr } = await supabase.from('stores').update({ layout, seats }).eq('code', session.code)
     if (seatsErr) setInfoErr('お店の席を保存できませんでした。時間をおいてもう一度お試しください')
@@ -624,19 +708,19 @@ export default function StorePage() {
     setTimeout(() => setSaveNotice(false), 3000)
   }
 
-  function capacity() {
-    return hasLayout(session?.layout) ? freeSeats({ ...EMPTY_TABLES, ...session.layout }) : (session?.seats || null)
+  function seatItems() {
+    return normalizeLayout(session?.layout)
   }
 
   // 登録した席の数より多くは出せないようにする（席を登録していなければ20まで）
   function maxFor(key: string) {
-    const l = session?.layout
-    return hasLayout(l) ? Math.max(0, Number(l[key]) || 0) : 20
+    const it = seatItems().find(s => s.id === key)
+    return it ? it.count : 0
   }
-  const visibleRows = hasLayout(session?.layout) ? TABLE_ROWS.filter(([k]) => (Number(session.layout[k]) || 0) > 0) : TABLE_ROWS
+  const visibleRows: [string, string, string][] = seatItems().map(s => [s.id, seatLabel(s), seatUnit(s)])
 
   function changeTable(key: string, d: number) {
-    setTables(prev => ({ ...prev, [key]: Math.max(0, Math.min(maxFor(key), (prev as any)[key] + d)) }))
+    setTables(prev => ({ ...prev, [key]: Math.max(0, Math.min(maxFor(key), (prev[key] || 0) + d)) }))
   }
 
   const trialEnds = billing?.trial_ends_at ? new Date(billing.trial_ends_at) : null
@@ -710,7 +794,7 @@ export default function StorePage() {
         ))}
         <div style={{marginBottom:16}}>
           <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>お店の席（だいたいで大丈夫です）</label>
-          <LayoutInputs value={signupLayout} onChange={setSignupLayout}/>
+          <SeatEditor value={signupLayout} onChange={setSignupLayout}/>
         </div>
         <button onClick={doRegister} disabled={busy} style={{width:'100%',padding:13,background:busy?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:10,fontSize:15,fontWeight:700,cursor:busy?'not-allowed':'pointer'}}>{busy ? '登録中...' : '登録して店舗コードを取得する'}</button>
         <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:10,lineHeight:1.8}}>
@@ -824,7 +908,7 @@ export default function StorePage() {
               <div style={{background:'#fff7ed',borderRadius:14,border:'1.5px solid #fdba74',padding:'14px',marginBottom:14}}>
                 <div style={{fontSize:13,color:'#333',fontWeight:700,marginBottom:4}}>お店の席を入れてください</div>
                 <div style={{fontSize:12,color:'#666',lineHeight:1.7,marginBottom:10}}>2名席が何卓、カウンターが何席、のように入れてください。だいたいで大丈夫です。空きを出すときは、ここで入れた種類だけが出ます。</div>
-                <LayoutInputs value={layoutDraft} onChange={setLayoutDraft}/>
+                <SeatEditor value={layoutDraft} onChange={setLayoutDraft}/>
                 <button onClick={saveSeats} style={{width:'100%',marginTop:10,padding:12,background:'#f97316',color:'#fff',border:'none',borderRadius:10,fontSize:14,fontWeight:700,cursor:'pointer'}}>保存</button>
                 {seatsMsg && <div style={{fontSize:12,color:'#ef4444',marginTop:8}}>{seatsMsg}</div>}
               </div>
@@ -855,7 +939,7 @@ export default function StorePage() {
                 <div style={{padding:'14px 18px 18px'}}>
                   <div style={{fontSize:13,color:'#666',lineHeight:1.8,marginBottom:12}}>お客さんの画面では、いちばん下に「ただいま満席」と出ています。席が空いたら下のボタンを押してください。</div>
                   <button onClick={reopenFromFull} style={{width:'100%',padding:17,background:'#f97316',color:'#fff',border:'none',borderRadius:14,fontSize:16,fontWeight:800,cursor:'pointer'}}>
-                    {Object.values({ ...EMPTY_TABLES, ...(liveStatus.tables || {}) }).some((v: any) => v > 0) ? '席が空いた・空きありに戻す' : '席が空いた・席の数を入れる'}
+                    {anyVac(toVac(liveStatus.tables)) ? '席が空いた・空きありに戻す' : '席が空いた・席の数を入れる'}
                   </button>
                   <button onClick={extendTimer} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.1)',borderRadius:12,fontSize:14,color:'#666',cursor:'pointer'}}>まだ満席（1時間延長）</button>
                   <button onClick={closeLive} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'none',fontSize:13,color:'#999',textDecoration:'underline',cursor:'pointer'}}>表示をやめる</button>
@@ -877,7 +961,7 @@ export default function StorePage() {
                     </div>
                   )}
                   <div style={{fontSize:12,color:'#888',marginBottom:4}}>残りの空き　席が埋まったら − を押してください（0になると自動で公開をやめます）</div>
-                  {visibleRows.map(([k,l,u]) => counter(k, l, u, (liveStatus.tables || {})[k] || 0, () => adjustLive(k,-1), () => adjustLive(k,1)))}
+                  {visibleRows.map(([k,l,u]) => counter(k, l, u, toVac(liveStatus.tables)[k] || 0, () => adjustLive(k,-1), () => adjustLive(k,1)))}
                   <button onClick={extendTimer} style={{width:'100%',marginTop:14,padding:15,background:'#f0fdf4',color:'#16a34a',border:'1.5px solid #86efac',borderRadius:12,fontSize:15,fontWeight:700,cursor:'pointer'}}>まだ空いてます（1時間延長）</button>
                   <button onClick={setFull} style={{width:'100%',marginTop:8,padding:14,background:'#fff',border:'1.5px solid #d4d4d4',borderRadius:12,fontSize:15,fontWeight:700,color:'#444',cursor:'pointer'}}>ただいま満席にする</button>
                   <button onClick={closeLive} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.1)',borderRadius:12,fontSize:14,color:'#666',cursor:'pointer'}}>今日はもう出さない・公開をやめる</button>
@@ -888,14 +972,14 @@ export default function StorePage() {
                 {lastValues && (
                   <div style={{background:'#fff',borderRadius:18,border:'1.5px solid #fdba74',padding:18,marginBottom:14}}>
                     <div style={{fontSize:12,color:'#888',marginBottom:6}}>前回と同じ内容</div>
-                    <div style={{fontSize:15,fontWeight:700,marginBottom:2}}>{tablesSummary(lastValues.tables)}</div>
+                    <div style={{fontSize:15,fontWeight:700,marginBottom:2}}>{vacSummary(lastValues.tables, seatItems())}</div>
                     <div style={{fontSize:13,color:'#666',marginBottom:14}}>{timeLabel(lastValues.fromTime)}〜{timeLabel(lastValues.toTime)} 受付{lastValues.memo ? `／${lastValues.memo}` : ''}</div>
                     <button onClick={()=>publish(lastValues)} disabled={publishing || blocked} style={{width:'100%',padding:18,background:(publishing||blocked)?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:16,fontSize:17,fontWeight:800,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : '前回と同じで公開する'}</button>
                   </div>
                 )}
                 <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:18,marginBottom:14}}>
                   <div style={{fontSize:13,fontWeight:700,color:'#555',marginBottom:6}}>{lastValues ? '内容を変えて出す' : '今の空きを出す'}</div>
-                  {visibleRows.map(([k,l,u]) => counter(k, l, u, (tables as any)[k], () => changeTable(k,-1), () => changeTable(k,1)))}
+                  {visibleRows.map(([k,l,u]) => counter(k, l, u, tables[k] || 0, () => changeTable(k,-1), () => changeTable(k,1)))}
                   <details style={{marginTop:12}}>
                     <summary style={{fontSize:13,color:'#666',cursor:'pointer',padding:'6px 0'}}>受付時間・メモ（{timeLabel(fromTime)}〜{timeLabel(toTime)}{memo ? '・メモあり' : ''}）</summary>
                     <div style={{display:'flex',gap:8,alignItems:'center',margin:'10px 0 12px'}}>
@@ -946,7 +1030,7 @@ export default function StorePage() {
               </div>
               <div style={{marginBottom:14}}>
                 <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>お店の席（だいたいで大丈夫です）</label>
-                <LayoutInputs value={regLayout} onChange={setRegLayout}/>
+                <SeatEditor value={regLayout} onChange={setRegLayout}/>
                 <div style={{fontSize:11,color:'#888',marginTop:4,lineHeight:1.6}}>必須。空きを出す画面には、ここで入れた種類だけが出ます。「余裕あり／空きあり／残りわずか」もお店の大きさに合わせて決めます。</div>
               </div>
               <div style={{marginBottom:0}}>
