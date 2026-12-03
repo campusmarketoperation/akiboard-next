@@ -36,12 +36,20 @@ export async function POST(request: Request) {
     const sub = event.data.object as Stripe.Subscription
     const code = sub.metadata?.store_code
     if (code) {
-      await db.from('store_billing').update({
+      // 解約ボタンを押すと、期間の終わりまでは status が trialing/active のまま、cancel_at に終了日が入る
+      const s = sub as any
+      const cancelSec: number | null = s.cancel_at ?? (s.cancel_at_period_end ? (s.trial_end ?? s.items?.data?.[0]?.current_period_end ?? null) : null)
+      const row = {
         stripe_subscription_id: sub.id,
         stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
         subscription_status: event.type === 'customer.subscription.deleted' ? 'canceled' : sub.status,
         updated_at: now,
-      }).eq('store_code', code)
+      }
+      const { error } = await db.from('store_billing')
+        .update({ ...row, cancel_at: cancelSec ? new Date(cancelSec * 1000).toISOString() : null })
+        .eq('store_code', code)
+      // cancel_at 列をまだ追加していない環境でも、状態だけは反映する
+      if (error) await db.from('store_billing').update(row).eq('store_code', code)
     }
   }
 

@@ -61,6 +61,10 @@ export default function AdminPage() {
   function billingLabel(code: string): [string, string] {
     const b = billingMap[code]
     if (!b) return ['—', '#bbb']
+    if (['active', 'trialing'].includes(b.subscription_status) && b.cancel_at) {
+      const d = new Date(b.cancel_at)
+      return [`解約予定 ${d.getMonth() + 1}/${d.getDate()}`, '#888']
+    }
     if (['active', 'trialing'].includes(b.subscription_status)) return ['課金中', '#16a34a']
     if (b.subscription_status === 'past_due') return ['支払い遅れ', '#dc2626']
     const days = Math.ceil((new Date(b.trial_ends_at).getTime() - Date.now()) / 86400000)
