@@ -376,6 +376,7 @@ export default function StorePage() {
   async function fetchBilling(code: string) {
     const { data, error } = await supabase.from('store_billing').select('*').eq('store_code', code).maybeSingle()
     setBilling(error ? null : data)
+    if (['active', 'trialing', 'past_due'].includes(data?.subscription_status)) setBillingMsg('')
   }
 
   // Stripeのカード登録画面・お支払い管理画面を開く
@@ -544,7 +545,7 @@ export default function StorePage() {
         ))}
         <button onClick={doRegister} disabled={busy} style={{width:'100%',padding:13,background:busy?'#ccc':'#f97316',color:'#fff',border:'none',borderRadius:10,fontSize:15,fontWeight:700,cursor:busy?'not-allowed':'pointer'}}>{busy ? '登録中...' : '登録して店舗コードを取得する'}</button>
         <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:10,lineHeight:1.8}}>
-          登録から30日間は無料です。続けて使う場合は月1,980円（税抜）。<br/>
+          登録から3ヶ月間は無料です。続けて使う場合は月1,980円（税抜）。<br/>
           登録すると<a href="https://www.officialaxia.com/akiboard/terms/" target="_blank" rel="noopener" style={{color:'#f97316'}}>掲載店利用規約</a>と<a href="https://www.officialaxia.com/privacy/" target="_blank" rel="noopener" style={{color:'#f97316'}}>プライバシーポリシー</a>に同意したことになります。
         </div>
         {regErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:10}}>{regErr}</div>}
