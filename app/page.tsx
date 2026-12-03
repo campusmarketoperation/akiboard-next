@@ -219,7 +219,7 @@ export default function Home() {
         </div>
 
         <div style={{display:'flex',gap:8,marginBottom:16,overflowX:'auto',paddingBottom:4}}>
-          {[['all','すべて'],['izakaya','🍺 居酒屋'],['bar','🥂 バー'],['cafe','☕ カフェ'],['restaurant','🍽 レストラン']].map(([v,l]) => (
+          {[['all','すべて'],['izakaya','🍺 居酒屋'],['bar','🥂 バー']].map(([v,l]) => (
             <button key={v} onClick={() => setFilter(v)}
               style={{padding:'7px 14px',borderRadius:20,border:'1px solid',borderColor:filter===v?'#f97316':'rgba(0,0,0,0.08)',background:filter===v?'#f97316':'#fff',color:filter===v?'#fff':'#888',fontSize:13,cursor:'pointer',whiteSpace:'nowrap'}}>
               {l}

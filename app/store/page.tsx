@@ -4,7 +4,7 @@ import emailjs from '@emailjs/browser'
 import { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 
-const GENRES: [string, string][] = [['izakaya','居酒屋'],['bar','バー'],['cafe','カフェ'],['restaurant','レストラン'],['other','その他']]
+const GENRES: [string, string][] = [['izakaya','居酒屋'],['bar','バー'],['other','その他']]
 const AREA_SUGGESTIONS = ['梅田','北新地','中崎町','福島','天満','難波','心斎橋']
 const FROM_TIMES = ['11:00','12:00','13:00','14:00','15:00','16:00','17:00','17:30','18:00','18:30','19:00','19:30','20:00','20:30','21:00','21:30','22:00','22:30','23:00','24:00']
 const TO_TIMES = ['14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00','22:30','23:00','23:30','24:00','25:00','26:00','27:00','28:00','29:00']
@@ -626,10 +626,17 @@ export default function StorePage() {
     }
   }
 
-  async function fetchBilling(code: string) {
+  async function fetchBilling(code: string, sync = true) {
     const { data, error } = await supabase.from('store_billing').select('*').eq('store_code', code).maybeSingle()
     setBilling(error ? null : data)
     if (['active', 'trialing', 'past_due'].includes(data?.subscription_status)) setBillingMsg('')
+    // カード登録済みのお店は、Stripe 側の最新の状態（解約したかどうか等）に合わせ直す
+    if (sync && data?.stripe_subscription_id) {
+      const { data: auth } = await supabase.auth.getSession()
+      const res = await fetch('/api/billing/sync', { method: 'POST', headers: { Authorization: `Bearer ${auth.session?.access_token || ''}` } }).catch(() => null)
+      const json = res ? await res.json().catch(() => ({})) : {}
+      if (json.synced) fetchBilling(code, false)
+    }
   }
 
   // Stripeのカード登録画面・お支払い管理画面を開く
