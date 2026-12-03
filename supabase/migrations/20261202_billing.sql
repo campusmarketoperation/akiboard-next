@@ -3,7 +3,7 @@
 -- お店が自分で書き換えられないよう、請求の情報は stores とは別のテーブルに置く。
 
 create table if not exists public.store_billing (
-  store_code text primary key references public.stores(code) on delete cascade,
+  store_code text primary key,
   trial_ends_at timestamptz not null default (now() + interval '30 days'),
   stripe_customer_id text,
   stripe_subscription_id text,
@@ -33,7 +33,9 @@ security definer
 set search_path = public
 as $$
 begin
-  insert into public.store_billing (store_code) values (new.code)
+  -- 店舗コードの列名が環境によって違っても動くようにする
+  insert into public.store_billing (store_code)
+  values (coalesce(to_jsonb(new)->>'code', to_jsonb(new)->>'store_code'))
   on conflict (store_code) do nothing;
   return new;
 end;
@@ -45,9 +47,15 @@ create trigger stores_create_billing
   for each row execute function public.create_store_billing();
 
 -- すでに登録済みのお店は、今日から30日間を無料期間にする
-insert into public.store_billing (store_code)
-select code from public.stores
-on conflict (store_code) do nothing;
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'stores' and column_name = 'code') then
+    execute 'insert into public.store_billing (store_code) select code from public.stores where code is not null on conflict (store_code) do nothing';
+  elsif exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'stores' and column_name = 'store_code') then
+    execute 'insert into public.store_billing (store_code) select store_code from public.stores where store_code is not null on conflict (store_code) do nothing';
+  end if;
+end;
+$$;
 
 -- 公開してよいか：無料期間中、またはサブスクが有効
 create or replace function public.can_publish(p_code text)
