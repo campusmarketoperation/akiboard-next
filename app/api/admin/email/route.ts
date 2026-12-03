@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer'
 import { createClient } from '@supabase/supabase-js'
 import { serviceSupabase } from '@/lib/billing-server'
 
-// 管理画面の「メールする」：AXIA の Gmail から、そのお店の登録メールアドレスへ送る。
+// 管理画面の「メールする」：AkiBoard の Gmail（akiboard.official@gmail.com）から、そのお店の登録メールアドレスへ送る。
 // 送り先はお店の登録情報から取る（画面から任意のアドレスには送れない）。管理者だけが使える。
 export async function POST(request: Request) {
   try {
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
 
     const transporter = nodemailer.createTransport({ service: 'gmail', auth: { user, pass } })
     await transporter.sendMail({
-      from: `AkiBoard 運営（AXIA） <${user}>`,
+      from: `AkiBoard 運営 <${user}>`,
       to: store.email,
       replyTo: user,
       subject,

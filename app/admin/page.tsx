@@ -295,8 +295,8 @@ export default function AdminPage() {
     const s = r.s
     const b = billing[s.code]
     const end = b ? `${new Date(b.trial_ends_at).getMonth() + 1}月${new Date(b.trial_ends_at).getDate()}日` : ''
-    const head = `${s.name} ご担当者さま\n\nいつも AkiBoard をご利用いただき、ありがとうございます。AkiBoard 運営（AXIA）の谷屋です。\n\n`
-    const foot = `\n\n店舗画面：https://www.akiboard.jp/store\nご不明な点は、このメールにそのままご返信ください。\n\n――――――――――\nAkiBoard 運営（AXIA）谷屋 海斗\naxiaofficial.contact@gmail.com`
+    const head = `${s.name} ご担当者さま\n\nいつも AkiBoard をご利用いただき、ありがとうございます。AkiBoard 運営の谷屋です。\n\n`
+    const foot = `\n\n店舗画面：https://www.akiboard.jp/store\nご不明な点は、このメールにそのままご返信ください。\n\n――――――――――\nAkiBoard 運営（AXIA）谷屋 海斗\nakiboard.official@gmail.com`
     if (kind === 'trial' && r.bill.key === 'expired') return {
       subject: '【AkiBoard】無料期間が終了しました',
       text: head + `無料期間が終わり、いまは空き情報を出せない状態になっています。\n続けてお使いいただく場合は、店舗画面の「カードを登録する」からお手続きください。掲載料は月1,980円（税抜）で、いつでも解約できます。` + foot,
@@ -654,7 +654,7 @@ export default function AdminPage() {
         <div className={st.dialogWrap} onClick={() => !mail.sending && setMail(null)}>
           <div className={st.dialog} style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="メールを送る">
             <h4>{mail.name} にメールを送る</h4>
-            <p>送り先：{mail.to}（AXIA の Gmail から送ります。返信も Gmail に届きます）</p>
+            <p>送り先：{mail.to}（akiboard.official@gmail.com から送ります。返信もそこに届きます）</p>
             <input value={mail.subject} onChange={e => setMail({ ...mail, subject: e.target.value })} aria-label="件名"/>
             <textarea value={mail.text} onChange={e => setMail({ ...mail, text: e.target.value })} aria-label="本文" rows={12}
               style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', border: '1px solid #ebe4da', borderRadius: 10, fontSize: 13, lineHeight: 1.7, marginBottom: 12, fontFamily: 'inherit' }}/>
