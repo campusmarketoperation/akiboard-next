@@ -4,8 +4,8 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
 const GENRE_ICONS: Record<string, string> = {izakaya:'🍺',restaurant:'🍽',bar:'🥂',ramen:'🍜',cafe:'☕',other:'🍴'}
-const STATUS_LABELS: Record<string, string> = {open:'◎ 余裕あり',some:'○ 空きあり',few:'△ 残りわずか'}
-const STATUS_COLORS: Record<string, string> = {open:'#22c55e',some:'#f97316',few:'#ef4444'}
+const STATUS_LABELS: Record<string, string> = {open:'◎ 余裕あり',some:'○ 空きあり',few:'△ 残りわずか',full:'ただいま満席'}
+const STATUS_COLORS: Record<string, string> = {open:'#22c55e',some:'#f97316',few:'#ef4444',full:'#888'}
 const TABLE_LABELS: Record<string, string> = {t2:'2名席',t4:'4名席',t6:'6名以上',tc:'カウンター'}
 const TABLE_UNITS: Record<string, string> = {t2:'卓',t4:'卓',t6:'卓',tc:'席'}
 
@@ -136,9 +136,9 @@ export default function Home() {
     (area === 'all' || s.area === area) &&
     (s.full_reports ?? 0) < HIDE_REPORTS
   )
-  // 30分以上更新がないお店は下へ
-  filtered = [...filtered].sort((a, b) =>
-    Number(minutesSinceUpdate(a.expires_at) >= STALE_MIN) - Number(minutesSinceUpdate(b.expires_at) >= STALE_MIN))
+  // 30分以上更新がないお店は下へ、満席のお店はいちばん下へ
+  const rank = (s: any) => (s.status === 'full' ? 2 : minutesSinceUpdate(s.expires_at) >= STALE_MIN ? 1 : 0)
+  filtered = [...filtered].sort((a, b) => rank(a) - rank(b))
 
   if (sortByDistance && userLat !== null && userLng !== null) {
     filtered = filtered
@@ -147,7 +147,7 @@ export default function Home() {
         _distance: s.lat && s.lng ? calcDistance(userLat, userLng, s.lat, s.lng) : null
       }))
       .sort((a, b) => {
-        const staleDiff = Number(minutesSinceUpdate(a.expires_at) >= STALE_MIN) - Number(minutesSinceUpdate(b.expires_at) >= STALE_MIN)
+        const staleDiff = rank(a) - rank(b)
         if (staleDiff !== 0) return staleDiff
         if (a._distance === null) return 1
         if (b._distance === null) return -1
@@ -219,7 +219,7 @@ export default function Home() {
 
         <div style={{display:'flex',flexDirection:'column',gap:12}}>
           {filtered.map((s: any) => (
-            <div key={s.id} style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',opacity:minutesSinceUpdate(s.expires_at) >= STALE_MIN ? 0.55 : 1}}>
+            <div key={s.id} style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',opacity:(s.status === 'full' || minutesSinceUpdate(s.expires_at) >= STALE_MIN) ? 0.55 : 1}}>
               {s.photo_url && (
                 <div style={{width:'100%',height:160,overflow:'hidden'}}>
                   <img src={s.photo_url} alt={s.store_name} style={{width:'100%',height:'100%',objectFit:'cover'}}/>
@@ -245,11 +245,15 @@ export default function Home() {
                   {STATUS_LABELS[s.status]||'空きあり'}
                 </div>
               </div>
-              <div style={{fontSize:13,color:'#f97316',fontWeight:700,marginBottom:6}}>
-                {formatTables(s.tables)}空き
-              </div>
+              {s.status === 'full' ? (
+                <div style={{fontSize:13,color:'#888',fontWeight:700,marginBottom:6}}>いまは満席です。空きが出たらここに表示されます</div>
+              ) : (
+                <div style={{fontSize:13,color:'#f97316',fontWeight:700,marginBottom:6}}>
+                  {formatTables(s.tables)}空き
+                </div>
+              )}
               {s.memo && <div style={{fontSize:12,color:'#888',marginBottom:8}}>{s.memo}</div>}
-              {minutesSinceUpdate(s.expires_at) >= STALE_MIN && (
+              {s.status !== 'full' && minutesSinceUpdate(s.expires_at) >= STALE_MIN && (
                 <div style={{fontSize:12,color:'#92400e',background:'#fef3c7',borderRadius:8,padding:'4px 10px',marginBottom:8,display:'inline-block'}}>30分以上前の情報です。埋まっているかもしれません</div>
               )}
               {(s.full_reports ?? 0) > 0 && (
@@ -267,7 +271,7 @@ export default function Home() {
               <div style={{marginTop:10,textAlign:'right'}}>
                 {reportMsg[s.id]
                   ? <span style={{fontSize:11,color:'#888'}}>{reportMsg[s.id]}</span>
-                  : !reported.includes(String(s.id)) && (
+                  : s.status !== 'full' && !reported.includes(String(s.id)) && (
                     <button onClick={() => reportFull(s.id)} style={{fontSize:11,color:'#999',background:'none',border:'none',textDecoration:'underline',cursor:'pointer',padding:0}}>行ったら満席だった</button>
                   )}
               </div>

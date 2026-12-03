@@ -14,11 +14,22 @@ const TABLE_ROWS: [string, string, string][] = [['t2','2名席','卓'],['t4','4�
 type Tables = { t2: number; t4: number; t6: number; tc: number }
 const EMPTY_TABLES: Tables = { t2: 0, t4: 0, t6: 0, tc: 0 }
 // 残りの席数から「余裕あり／空きあり／残りわずか」を自動で決める（カウンターは2席で1卓と数える）
-function statusFromTables(t: Tables): 'open' | 'some' | 'few' {
+// 空いている席の数（だいたい）
+function freeSeats(t: Tables) {
+  return (t.t2 || 0) * 2 + (t.t4 || 0) * 4 + (t.t6 || 0) * 6 + (t.tc || 0)
+}
+// お店の席数が分かっていれば「全体の何割が空いているか」で判断する。
+// 20席の店で8席空きなら余裕あり、80席の店で8席空きなら残りわずか、になる。
+function statusFromTables(t: Tables, seats?: number | null): 'open' | 'some' | 'few' {
+  const free = freeSeats(t)
+  if (seats && seats > 0) {
+    const r = free / seats
+    return r >= 0.3 ? 'open' : r >= 0.12 ? 'some' : 'few'
+  }
   const n = (t.t2 || 0) + (t.t4 || 0) + (t.t6 || 0) + Math.ceil((t.tc || 0) / 2)
   return n >= 4 ? 'open' : n >= 2 ? 'some' : 'few'
 }
-const STATUS_TEXT: Record<string, string> = { open: '◎ 余裕あり', some: '○ 空きあり', few: '△ 残りわずか' }
+const STATUS_TEXT: Record<string, string> = { open: '◎ 余裕あり', some: '○ 空きあり', few: '△ 残りわずか', full: 'ただいま満席' }
 function tablesSummary(t: Tables) {
   return TABLE_ROWS.filter(([k]) => (t as any)[k] > 0).map(([k, l, u]) => `${l}${(t as any)[k]}${u}`).join('・')
 }
@@ -70,6 +81,7 @@ export default function StorePage() {
   const [regAddress, setRegAddress] = useState('')
   const [photoUrl, setPhotoUrl] = useState('')
   const [regGenre, setRegGenre] = useState('izakaya')
+  const [regSeats, setRegSeats] = useState('')
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoMsg, setPhotoMsg] = useState('')
   const [saveNotice, setSaveNotice] = useState(false)
@@ -136,6 +148,7 @@ export default function StorePage() {
       .select('*')
       .eq('store_code', code)
       .gt('expires_at', now)
+      .neq('status', 'closed')
       .order('created_at', { ascending: false })
       .limit(1)
     setLiveStatus(data && data.length > 0 ? data[0] : null)
@@ -148,8 +161,9 @@ export default function StorePage() {
       .select('tables, from_time, to_time, memo')
       .eq('store_code', code)
       .order('created_at', { ascending: false })
-      .limit(1)
-    const last = data && data[0]
+      .limit(5)
+    // 「満席」だけを出した回は席の数が0なので飛ばす
+    const last = data && (data.find((d: any) => Object.values({ ...EMPTY_TABLES, ...(d.tables || {}) }).some((v: any) => v > 0)) || data[0])
     if (!last) return
     const t: Tables = { ...EMPTY_TABLES, ...(last.tables || {}) }
     setTables(t)
@@ -166,8 +180,9 @@ export default function StorePage() {
   }
 
   function applyStore(row: any) {
-    const s = { code: row.code, name: row.name, area: row.area, genre: row.genre || 'izakaya', mapUrl: row.map_url, access: row.access, address: row.address, lat: row.lat, lng: row.lng, storePhotoUrl: row.photo_url }
+    const s = { code: row.code, name: row.name, area: row.area, genre: row.genre || 'izakaya', mapUrl: row.map_url, access: row.access, address: row.address, lat: row.lat, lng: row.lng, storePhotoUrl: row.photo_url, seats: row.seats ?? null }
     setSession(s)
+    setRegSeats(row.seats ? String(row.seats) : '')
     setRegStoreName(row.name || '')
     setRegStoreArea(row.area || '')
     setRegAccess(row.access || '')
@@ -300,7 +315,7 @@ export default function StorePage() {
       from_time: v ? v.fromTime : fromTime,
       to_time: v ? v.toTime : toTime,
       memo: v ? v.memo : memo,
-      status: statusFromTables(t),
+      status: statusFromTables(t, session.seats),
       expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     }).select().single()
     setPublishing(false)
@@ -317,9 +332,9 @@ export default function StorePage() {
     const cur: Tables = { ...EMPTY_TABLES, ...(liveStatus.tables || {}) }
     const next = { ...cur, [key]: Math.max(0, Math.min(20, (cur as any)[key] + d)) } as Tables
     if (Object.values(next).every(n => n === 0)) { await closeLive(); return }
-    setLiveStatus({ ...liveStatus, tables: next, status: statusFromTables(next) })
+    setLiveStatus({ ...liveStatus, tables: next, status: statusFromTables(next, session?.seats) })
     const { data } = await supabase.from('live_statuses')
-      .update({ tables: next, status: statusFromTables(next), ...freshFields() })
+      .update({ tables: next, status: statusFromTables(next, session?.seats), ...freshFields() })
       .eq('id', liveStatus.id).select().single()
     if (data) setLiveStatus(data)
   }
@@ -341,12 +356,66 @@ export default function StorePage() {
     await supabase.from('live_statuses').update({ status: 'closed' }).eq('id', prev.id)
   }
 
+  // ただいま満席：お客さんの画面には「満席」と出して、空いたらすぐ戻せるようにする
+  async function setFull() {
+    if (!liveStatus) return
+    setLiveStatus({ ...liveStatus, status: 'full' })
+    const { data, error } = await supabase.from('live_statuses')
+      .update({ status: 'full', ...freshFields() }).eq('id', liveStatus.id).select().single()
+    if (data) setLiveStatus(data)
+    else if (error) { setPublishErr('切り替えられませんでした。もう一度押してください'); fetchLiveStatus(liveStatus.store_code) }
+  }
+
+  // 公開していないときに「ただいま満席」とだけ出す
+  async function publishFull() {
+    if (!session || publishing) return
+    if (blocked) { setPublishErr('無料期間が終わっています。カードを登録すると公開できます'); return }
+    setPublishing(true)
+    setPublishErr('')
+    const { data } = await supabase.from('live_statuses').insert({
+      store_code: session.code,
+      store_name: session.name,
+      area: session.area,
+      genre: session.genre || 'izakaya',
+      map_url: session.mapUrl || '',
+      lat: session.lat || null,
+      lng: session.lng || null,
+      photo_url: session.storePhotoUrl || null,
+      tables: EMPTY_TABLES,
+      from_time: fromTime,
+      to_time: toTime,
+      memo: '',
+      status: 'full',
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    }).select().single()
+    setPublishing(false)
+    if (data) setLiveStatus(data)
+    else setPublishErr('出せませんでした。通信状況を確認して、もう一度押してください')
+  }
+
+  // 満席 → 席が空いた。席の数が残っていればそのまま空きありに戻す。なければ入力画面へ
+  async function reopenFromFull() {
+    if (!liveStatus) return
+    const t: Tables = { ...EMPTY_TABLES, ...(liveStatus.tables || {}) }
+    if (Object.values(t).every(n => n === 0)) {
+      const id = liveStatus.id
+      setLiveStatus(null)
+      await supabase.from('live_statuses').update({ status: 'closed' }).eq('id', id)
+      return
+    }
+    const st = statusFromTables(t, session?.seats)
+    setLiveStatus({ ...liveStatus, status: st })
+    const { data } = await supabase.from('live_statuses')
+      .update({ status: st, ...freshFields() }).eq('id', liveStatus.id).select().single()
+    if (data) setLiveStatus(data)
+  }
+
   async function undoClose() {
     if (!undoRow) return
     const prev = undoRow
     setUndoRow(null)
     const t: Tables = { ...EMPTY_TABLES, ...(prev.tables || {}) }
-    const fields: Record<string, any> = { status: statusFromTables(t), expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+    const fields: Record<string, any> = { status: statusFromTables(t, session?.seats), expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
     if ('full_reports' in prev) fields.full_reports = 0
     const { data } = await supabase.from('live_statuses').update(fields).eq('id', prev.id).select().single()
     if (data) setLiveStatus(data)
@@ -416,8 +485,9 @@ export default function StorePage() {
     setPhotoMsg('')
     const blob = await shrinkImage(file)
     const path = `${session.code}/${Date.now()}.jpg`
-    const { error } = await supabase.storage.from('store-photos').upload(path, blob, { upsert: true, contentType: 'image/jpeg' })
+    const { error } = await supabase.storage.from('store-photos').upload(path, blob, { contentType: 'image/jpeg' })
     if (error) {
+      console.error('photo upload', error)
       setPhotoBusy(false)
       setPhotoMsg('写真を送れませんでした。もう一度お試しください')
       return
@@ -465,8 +535,11 @@ export default function StorePage() {
       address: regAddress,
       lat, lng,
     }).eq('code', session.code)
+    const seats = parseInt(regSeats, 10) > 0 ? parseInt(regSeats, 10) : null
+    // 席数の列をまだ追加していない環境でも、ほかの項目は保存できるように別で送る
+    await supabase.from('stores').update({ seats }).eq('code', session.code)
 
-    setSession({ ...session, name: regStoreName, area: regStoreArea, genre: regGenre, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng })
+    setSession({ ...session, name: regStoreName, area: regStoreArea, genre: regGenre, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng, seats })
     setGeocoding(false)
     setSaveNotice(true)
     setTimeout(() => setSaveNotice(false), 3000)
@@ -662,7 +735,24 @@ export default function StorePage() {
             )}
             {photoMsg && !photoUrl && <div style={{fontSize:12,color:'#ef4444',textAlign:'center',marginBottom:10}}>{photoMsg}</div>}
 
-            {liveStatus ? (
+            {liveStatus && liveStatus.status === 'full' ? (
+              <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',marginBottom:16}}>
+                <div style={{background:'#f5f4f0',padding:'12px 18px',display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+                  <div style={{display:'flex',alignItems:'center',gap:8,fontSize:15,fontWeight:700,color:'#555'}}>
+                    <div style={{width:9,height:9,borderRadius:'50%',background:'#999'}}/>「ただいま満席」と表示中
+                  </div>
+                  <span style={{fontSize:12,fontWeight:600,color:'#666',background:'#ebe9e3',padding:'4px 10px',borderRadius:20}}>あと{timerMin}分</span>
+                </div>
+                <div style={{padding:'14px 18px 18px'}}>
+                  <div style={{fontSize:13,color:'#666',lineHeight:1.8,marginBottom:12}}>お客さんの画面では、いちばん下に「ただいま満席」と出ています。席が空いたら下のボタンを押してください。</div>
+                  <button onClick={reopenFromFull} style={{width:'100%',padding:17,background:'#f97316',color:'#fff',border:'none',borderRadius:14,fontSize:16,fontWeight:800,cursor:'pointer'}}>
+                    {Object.values({ ...EMPTY_TABLES, ...(liveStatus.tables || {}) }).some((v: any) => v > 0) ? '席が空いた・空きありに戻す' : '席が空いた・席の数を入れる'}
+                  </button>
+                  <button onClick={extendTimer} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.1)',borderRadius:12,fontSize:14,color:'#666',cursor:'pointer'}}>まだ満席（1時間延長）</button>
+                  <button onClick={closeLive} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'none',fontSize:13,color:'#999',textDecoration:'underline',cursor:'pointer'}}>表示をやめる</button>
+                </div>
+              </div>
+            ) : liveStatus ? (
               <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',overflow:'hidden',marginBottom:16}}>
                 <div style={{background:'#f0fdf4',padding:'12px 18px',display:'flex',alignItems:'center',justifyContent:'space-between'}}>
                   <div style={{display:'flex',alignItems:'center',gap:8,fontSize:15,fontWeight:700,color:'#15803d'}}>
@@ -680,7 +770,8 @@ export default function StorePage() {
                   <div style={{fontSize:12,color:'#888',marginBottom:4}}>残りの空き　席が埋まったら − を押してください（0になると自動で公開をやめます）</div>
                   {TABLE_ROWS.map(([k,l,u]) => counter(k, l, u, (liveStatus.tables || {})[k] || 0, () => adjustLive(k,-1), () => adjustLive(k,1)))}
                   <button onClick={extendTimer} style={{width:'100%',marginTop:14,padding:15,background:'#f0fdf4',color:'#16a34a',border:'1.5px solid #86efac',borderRadius:12,fontSize:15,fontWeight:700,cursor:'pointer'}}>まだ空いてます（1時間延長）</button>
-                  <button onClick={closeLive} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.1)',borderRadius:12,fontSize:14,color:'#666',cursor:'pointer'}}>全部埋まった・公開をやめる</button>
+                  <button onClick={setFull} style={{width:'100%',marginTop:8,padding:14,background:'#fff',border:'1.5px solid #d4d4d4',borderRadius:12,fontSize:15,fontWeight:700,color:'#444',cursor:'pointer'}}>ただいま満席にする</button>
+                  <button onClick={closeLive} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.1)',borderRadius:12,fontSize:14,color:'#666',cursor:'pointer'}}>今日はもう出さない・公開をやめる</button>
                 </div>
               </div>
             ) : (
@@ -711,6 +802,7 @@ export default function StorePage() {
                       style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.1)',borderRadius:10,fontSize:15,minHeight:64,resize:'vertical',boxSizing:'border-box'}}/>
                   </details>
                   <button onClick={()=>publish()} disabled={publishing || blocked} style={{width:'100%',marginTop:14,padding:17,background:(publishing||blocked)?'#ccc':(lastValues?'#1a1a1a':'#f97316'),color:'#fff',border:'none',borderRadius:16,fontSize:16,fontWeight:700,cursor:publishing?'not-allowed':'pointer'}}>{publishing ? '公開中...' : 'この内容で公開する'}</button>
+                  <button onClick={publishFull} disabled={publishing || blocked} style={{width:'100%',marginTop:8,padding:12,background:'none',border:'1px solid rgba(0,0,0,0.12)',borderRadius:14,fontSize:14,color:'#555',cursor:'pointer'}}>空きはないけど「ただいま満席」と出す</button>
                   <div style={{fontSize:11,color:'#888',textAlign:'center',marginTop:8}}>公開から1時間たつと自動で非公開になります。まだ空いていれば延長できます。</div>
                   {publishErr && <div style={{color:'#ef4444',fontSize:12,textAlign:'center',marginTop:8}}>{publishErr}</div>}
                 </div>
@@ -742,6 +834,12 @@ export default function StorePage() {
                 <select value={regGenre} onChange={e=>setRegGenre(e.target.value)} style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,background:'#fff'}}>
                   {GENRES.map(([v,l])=><option key={v} value={v}>{l}</option>)}
                 </select>
+              </div>
+              <div style={{marginBottom:14}}>
+                <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>お店の席数（だいたい）</label>
+                <input type="number" inputMode="numeric" min={1} value={regSeats} onChange={e=>setRegSeats(e.target.value)} placeholder="例：30"
+                  style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,boxSizing:'border-box'}}/>
+                <div style={{fontSize:11,color:'#888',marginTop:4}}>入れておくと、お店の大きさに合わせて「余裕あり／空きあり／残りわずか」を決めます</div>
               </div>
               <div style={{marginBottom:0}}>
                 <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>住所（近い順の並べ替えに使用）</label>
