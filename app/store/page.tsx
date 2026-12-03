@@ -18,16 +18,17 @@ const KINDS: [SeatKind, string][] = [['table', 'テーブル'], ['counter', 'カ
 const LEGACY: Record<string, [SeatKind, number]> = { t2: ['table', 2], t4: ['table', 4], t6: ['table', 6], tc: ['counter', 1] }
 
 function seatLabel(s: Seat) {
-  if (s.kind === 'counter') return 'カウンター'
+  if (s.kind === 'counter') return s.size > 1 ? `カウンター${s.size}名` : 'カウンター'
   if (s.kind === 'zashiki') return `座敷${s.size}名`
   if (s.kind === 'koshitsu') return `個室${s.size}名`
   return `${s.size}名席`
 }
 function seatUnit(s: Seat) {
-  return s.kind === 'counter' ? '席' : s.kind === 'koshitsu' ? '部屋' : '卓'
+  if (s.kind === 'counter') return s.size > 1 ? '組' : '席'
+  return s.kind === 'koshitsu' ? '部屋' : '卓'
 }
 function seatsPer(s: Seat) {
-  return s.kind === 'counter' ? 1 : Math.max(1, s.size || 1)
+  return Math.max(1, s.size || 1)
 }
 function toNum(v: any, max = 200) {
   const n = parseInt(String(v ?? '').replace(/[０-９]/g, d => String('０１２３４５６７８９'.indexOf(d))).replace(/[^0-9]/g, ''), 10)
@@ -35,7 +36,7 @@ function toNum(v: any, max = 200) {
 }
 function cleanSeat(s: any): Seat {
   const kind: SeatKind = KINDS.some(([k]) => k === s?.kind) ? s.kind : 'table'
-  return { id: String(s?.id || newId()), kind, size: kind === 'counter' ? 1 : Math.max(1, toNum(s?.size, 50) || 2), count: toNum(s?.count) }
+  return { id: String(s?.id || newId()), kind, size: Math.max(1, toNum(s?.size, 50) || (kind === 'counter' ? 1 : 2)), count: toNum(s?.count) }
 }
 function newId() {
   return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
@@ -125,17 +126,15 @@ function SeatEditor({ value, onChange }: { value: Seat[]; onChange: (v: Seat[]) 
     <div>
       {value.map((s, i) => (
         <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-          <select value={s.kind} onChange={e => set(i, { kind: e.target.value as SeatKind, size: e.target.value === 'counter' ? 1 : (s.kind === 'counter' ? 2 : s.size) })}
+          <select value={s.kind} onChange={e => set(i, { kind: e.target.value as SeatKind, size: e.target.value === 'counter' ? 1 : (s.kind === 'counter' && s.size === 1 ? 2 : s.size) })}
             aria-label="席の種類" style={{ ...box, flex: '1 1 auto', minWidth: 0 }}>
             {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
-          {s.kind !== 'counter' ? (
-            <span style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}>
-              <input type="number" inputMode="numeric" min={1} value={s.size || ''} onChange={e => set(i, { size: toNum(e.target.value, 50) })}
-                aria-label={`${seatLabel(s)}の人数`} style={{ ...box, width: 46, textAlign: 'right' }}/>
-              <span style={{ fontSize: 12, color: '#666' }}>名</span>
-            </span>
-          ) : <span style={{ flex: 'none', width: 62 }}/>}
+          <span style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}>
+            <input type="number" inputMode="numeric" min={1} value={s.size || ''} onChange={e => set(i, { size: toNum(e.target.value, 50) })}
+              aria-label={`${seatLabel(s)}の人数`} style={{ ...box, width: 46, textAlign: 'right' }}/>
+            <span style={{ fontSize: 12, color: '#666' }}>名</span>
+          </span>
           <span style={{ fontSize: 12, color: '#999', flex: 'none' }}>×</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}>
             <input type="number" inputMode="numeric" min={0} value={s.count || ''} placeholder="0" onChange={e => set(i, { count: toNum(e.target.value) })}
@@ -151,7 +150,7 @@ function SeatEditor({ value, onChange }: { value: Seat[]; onChange: (v: Seat[]) 
         ＋ 席の種類を足す
       </button>
       <div style={{ fontSize: 12, color: total > 0 ? '#555' : '#aaa', marginTop: 6 }}>
-        {total > 0 ? `合計 約${total}席` : '例：「テーブル 2名 × 4卓」「カウンター × 8席」「個室 6名 × 1部屋」'}
+        {total > 0 ? `合計 約${total}席` : '例：「テーブル 2名 × 4卓」「カウンター 1名 × 8席」「個室 6名 × 1部屋」'}
       </div>
     </div>
   )
