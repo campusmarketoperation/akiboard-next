@@ -100,6 +100,11 @@ export default function AdminPage() {
   const [confirm, setConfirm] = useState<null | { title: string; body: string; ok: string; danger?: boolean; typeToConfirm?: string; run: () => Promise<void> }>(null)
   const [typed, setTyped] = useState('')
   const [toast, setToast] = useState('')
+  const [mail, setMail] = useState<null | { code: string; name: string; to: string; subject: string; text: string; sending: boolean; err: string }>(null)
+  const [mailed, setMailed] = useState<Record<string, string>>({})
+  useEffect(() => {
+    try { setMailed(JSON.parse(localStorage.getItem('akiboard_admin_mailed') || '{}')) } catch {}
+  }, [])
 
   // 管理者かどうかは admins テーブル（RLSで本人の行だけ読める）で判定。
   // データの読み書き自体も RLS の is_admin() で守られている。
@@ -285,9 +290,53 @@ export default function AdminPage() {
       },
     })
   }
-  function mailto(s: any, kind: 'trial' | 'setup' | 'general') {
-    const subject = kind === 'trial' ? 'AkiBoard 無料期間のご案内' : kind === 'setup' ? 'AkiBoard 登録のお手伝い' : 'AkiBoard について'
-    return `mailto:${s.email || ''}?subject=${encodeURIComponent(subject)}`
+  // お店ごとの状況に合わせたメールの下書き
+  function draft(r: any, kind: 'trial' | 'setup' | 'never' | 'general') {
+    const s = r.s
+    const b = billing[s.code]
+    const end = b ? `${new Date(b.trial_ends_at).getMonth() + 1}月${new Date(b.trial_ends_at).getDate()}日` : ''
+    const head = `${s.name} ご担当者さま\n\nいつも AkiBoard をご利用いただき、ありがとうございます。AkiBoard 運営（AXIA）の谷屋です。\n\n`
+    const foot = `\n\n店舗画面：https://www.akiboard.jp/store\nご不明な点は、このメールにそのままご返信ください。\n\n――――――――――\nAkiBoard 運営（AXIA）谷屋 海斗\naxiaofficial.contact@gmail.com`
+    if (kind === 'trial' && r.bill.key === 'expired') return {
+      subject: '【AkiBoard】無料期間が終了しました',
+      text: head + `無料期間が終わり、いまは空き情報を出せない状態になっています。\n続けてお使いいただく場合は、店舗画面の「カードを登録する」からお手続きください。掲載料は月1,980円（税抜）で、いつでも解約できます。` + foot,
+    }
+    if (kind === 'trial') return {
+      subject: `【AkiBoard】無料期間は${end}までです`,
+      text: head + `AkiBoard の無料期間は ${end} までです。\n続けてお使いいただく場合は、それまでに店舗画面の「カードを登録」からお手続きをお願いします。登録しても ${end} までは無料で、その後は月1,980円（税抜）です。いつでも解約できます。` + foot,
+    }
+    if (kind === 'setup') {
+      const missing = [!r.ready.photo && 'お店の写真', !r.ready.place && '住所', !r.ready.seats && '席（何名席がいくつ、など）'].filter(Boolean).join('・')
+      return {
+        subject: '【AkiBoard】お店の情報の登録をお願いします',
+        text: head + `${missing}がまだ登録されていません。\n店舗画面の「お店の情報」から入れていただくと、お客さんの画面で写真や「経路を見る」が出て、見てもらいやすくなります。\nお手伝いが必要でしたら、このメールにご返信ください。` + foot,
+      }
+    }
+    if (kind === 'never') return {
+      subject: '【AkiBoard】空きの出し方のご案内',
+      text: head + `まだ一度も空き情報を出されていないようでしたので、ご案内です。\nキャンセルが出た日や予約の少ない日に、店舗画面で空いている席の数を入れて「公開する」を押すだけで、近くでお店を探している人の画面に出ます。2回目からは「前回と同じで公開する」を押すだけです。` + foot,
+    }
+    return { subject: '【AkiBoard】', text: head + foot }
+  }
+  function compose(r: any, kind: 'trial' | 'setup' | 'never' | 'general') {
+    setMail({ code: r.s.code, name: r.s.name, to: r.s.email, ...draft(r, kind), sending: false, err: '' })
+  }
+  async function sendMail() {
+    if (!mail || mail.sending) return
+    setMail({ ...mail, sending: true, err: '' })
+    const { data } = await supabase.auth.getSession()
+    const res = await fetch('/api/admin/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token || ''}` },
+      body: JSON.stringify({ store_code: mail.code, subject: mail.subject, text: mail.text }),
+    }).catch(() => null)
+    const json = res ? await res.json().catch(() => ({})) : {}
+    if (!json.sent) { setMail({ ...mail, sending: false, err: json.error || '送れませんでした' }); return }
+    const next = { ...mailed, [mail.code]: new Date().toISOString() }
+    setMailed(next)
+    try { localStorage.setItem('akiboard_admin_mailed', JSON.stringify(next)) } catch {}
+    setMail(null)
+    setToast(`${mail.name} にメールを送りました`)
   }
 
   async function doLogin() {
@@ -390,19 +439,20 @@ export default function AdminPage() {
               {todoList.slice(0, 12).map(r => {
                 const top = r.todos[0]
                 const kinds = r.todos.map(t => t.kind)
-                const mailKind = kinds.includes('trial') ? 'trial' : kinds.includes('setup') ? 'setup' : 'general'
+                const mailKind = kinds.includes('trial') ? 'trial' : kinds.includes('setup') ? 'setup' : kinds.includes('never') ? 'never' : 'general'
                 return (
                   <div key={r.s.id} className={st.todoRow}>
                     <span className={st.todoBar} style={{ background: BAR[top.tone] }}/>
                     <div className={st.todoText}>
                       <b onClick={() => setOpenCode(r.s.code)}>{r.s.name}</b> <span className={st.code}>{r.s.code}</span>
                       {r.todos.map((t, i) => <div key={i}>{t.text}</div>)}
+                      {mailed[r.s.code] && <div style={{ color: '#15803d', fontSize: 12 }}>{md(mailed[r.s.code])} にメール済み</div>}
                     </div>
                     <div className={st.todoActions}>
                       {kinds.includes('pay') && billing[r.s.code]?.stripe_customer_id && (
                         <a className={st.btn} target="_blank" rel="noreferrer" href={`https://dashboard.stripe.com/customers/${billing[r.s.code].stripe_customer_id}`}>Stripeで見る</a>
                       )}
-                      {r.s.email && kinds.some(k => k !== 'full') && <a className={st.btn} href={mailto(r.s, mailKind as any)}>メールする</a>}
+                      {r.s.email && kinds.some(k => k !== 'full') && <button className={st.btn} onClick={() => compose(r, mailKind as any)}>メールする</button>}
                       {kinds.includes('trial') && <button className={st.btn} onClick={() => askExtend(r.s.code, r.s.name, 30)}>30日延ばす</button>}
                       <button className={`${st.btn} ${st.btnBrand}`} onClick={() => setOpenCode(r.s.code)}>開く</button>
                     </div>
@@ -545,7 +595,7 @@ export default function AdminPage() {
                   <dt>最寄り駅</dt><dd>{open.s.access || '—'}</dd>
                   <dt>住所</dt><dd>{open.s.address || '—'}</dd>
                   <dt>席</dt><dd>{open.seats.length ? `${open.seats.map(x => `${x.label}×${x.count}${x.unit}`).join('・')}（約${open.seats.reduce((a, x) => a + x.seats, 0)}席）` : '—'}</dd>
-                  <dt>メール</dt><dd>{open.s.email ? <a href={mailto(open.s, 'general')} style={{ color: '#c2410c' }}>{open.s.email}</a> : '—'}</dd>
+                  <dt>メール</dt><dd>{open.s.email ? <>{open.s.email}{' '}<button className={st.btn} style={{ marginLeft: 4 }} onClick={() => compose(open, open.todos.some((t: any) => t.kind === 'trial') ? 'trial' : open.todos.some((t: any) => t.kind === 'setup') ? 'setup' : open.todos.some((t: any) => t.kind === 'never') ? 'never' : 'general')}>メールする</button>{mailed[open.s.code] && <div style={{ color: '#15803d', fontSize: 12 }}>{md(mailed[open.s.code])} にメール済み</div>}</> : '—'}</dd>
                   <dt>登録日</dt><dd>{new Date(open.s.created_at).toLocaleDateString('ja-JP')}</dd>
                 </dl>
                 {(open.s.address || open.s.map_url) && (
@@ -595,6 +645,23 @@ export default function AdminPage() {
                 style={{ background: confirm.danger ? '#c0262d' : '#231d19', color: '#fff', borderColor: 'transparent', opacity: confirm.typeToConfirm && typed.trim() !== confirm.typeToConfirm ? 0.4 : 1 }}>
                 {confirm.ok}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mail && (
+        <div className={st.dialogWrap} onClick={() => !mail.sending && setMail(null)}>
+          <div className={st.dialog} style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="メールを送る">
+            <h4>{mail.name} にメールを送る</h4>
+            <p>送り先：{mail.to}（AXIA の Gmail から送ります。返信も Gmail に届きます）</p>
+            <input value={mail.subject} onChange={e => setMail({ ...mail, subject: e.target.value })} aria-label="件名"/>
+            <textarea value={mail.text} onChange={e => setMail({ ...mail, text: e.target.value })} aria-label="本文" rows={12}
+              style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', border: '1px solid #ebe4da', borderRadius: 10, fontSize: 13, lineHeight: 1.7, marginBottom: 12, fontFamily: 'inherit' }}/>
+            {mail.err && <div className={st.err} style={{ marginBottom: 10 }}>{mail.err}</div>}
+            <div className={st.dialogBtns}>
+              <button onClick={() => setMail(null)} disabled={mail.sending}>やめる</button>
+              <button onClick={sendMail} disabled={mail.sending} style={{ background: '#f97316', color: '#fff', borderColor: 'transparent' }}>{mail.sending ? '送っています...' : 'この内容で送る'}</button>
             </div>
           </div>
         </div>
