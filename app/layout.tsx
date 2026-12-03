@@ -16,7 +16,7 @@ const siteUrl = "https://www.akiboard.jp";
 const siteTitle =
   "AkiBoard(アキボード)｜今夜空いてる居酒屋・バーがすぐ見つかる【梅田】";
 const siteDescription =
-  "「今夜、急に飲みたい」をすぐ解決。梅田エリアの居酒屋・バー・ラーメン店などの当日空き状況をリアルタイムで確認できる無料サービス、AkiBoard(アキボード)。飛び込みOKのお店を今すぐ探せます。";
+  "「今夜、急に飲みたい」をすぐ解決。梅田エリアの居酒屋・バーなどの当日空き状況をリアルタイムで確認できる無料サービス、AkiBoard(アキボード)。飛び込みOKのお店を今すぐ探せます。";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),

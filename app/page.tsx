@@ -219,7 +219,7 @@ export default function Home() {
         </div>
 
         <div style={{display:'flex',gap:8,marginBottom:16,overflowX:'auto',paddingBottom:4}}>
-          {[['all','すべて'],['izakaya','🍺 居酒屋'],['bar','🥂 バー'],['ramen','🍜 ラーメン'],['cafe','☕ カフェ'],['restaurant','🍽 レストラン']].map(([v,l]) => (
+          {[['all','すべて'],['izakaya','🍺 居酒屋'],['bar','🥂 バー'],['cafe','☕ カフェ'],['restaurant','🍽 レストラン']].map(([v,l]) => (
             <button key={v} onClick={() => setFilter(v)}
               style={{padding:'7px 14px',borderRadius:20,border:'1px solid',borderColor:filter===v?'#f97316':'rgba(0,0,0,0.08)',background:filter===v?'#f97316':'#fff',color:filter===v?'#fff':'#888',fontSize:13,cursor:'pointer',whiteSpace:'nowrap'}}>
               {l}
@@ -368,7 +368,7 @@ export default function Home() {
 
         <section style={{marginTop:40,padding:'20px 4px',borderTop:'1px solid rgba(0,0,0,0.08)',color:'#666',fontSize:13,lineHeight:1.8}}>
           <h2 style={{fontSize:15,fontWeight:700,color:'#333',margin:'0 0 6px'}}>AkiBoardについて</h2>
-          <p style={{margin:'0 0 8px'}}>AkiBoard（アキボード）は、梅田周辺の居酒屋・バー・ラーメン店などが「いま空いている席」をその場で出しているサービスです。予約なしで入れるお店を、近い順に探せます。会員登録はいりません。</p>
+          <p style={{margin:'0 0 8px'}}>AkiBoard（アキボード）は、梅田周辺の居酒屋・バーなどが「いま空いている席」をその場で出しているサービスです。予約なしで入れるお店を、近い順に探せます。会員登録はいりません。</p>
           <p style={{margin:0}}>
             <a href="https://www.officialaxia.com/akiboard/" style={{color:'#f97316'}}>お店の方へ（掲載について）</a>
             <span style={{margin:'0 8px',color:'#ccc'}}>|</span>
