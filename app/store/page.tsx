@@ -423,6 +423,9 @@ export default function StorePage() {
   function freshFields() {
     const fields: Record<string, any> = { expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
     if (liveStatus && 'full_reports' in liveStatus) fields.full_reports = 0
+    // 公開したあとに住所などを直していても、延長や席の変更のときに最新にする
+    const url = routeUrl(session)
+    if (url) fields.map_url = url
     return fields
   }
 
@@ -701,7 +704,15 @@ export default function StorePage() {
     const { error: seatsErr } = await supabase.from('stores').update({ layout, seats }).eq('code', session.code)
     if (seatsErr) setInfoErr('お店の席を保存できませんでした。時間をおいてもう一度お試しください')
 
-    setSession({ ...session, name: regStoreName, area: regStoreArea, genre: regGenre, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng, ...(seatsErr ? {} : { layout, seats }) })
+    const next = { ...session, name: regStoreName, area: regStoreArea, genre: regGenre, mapUrl: regMapUrl, access: regAccess, address: regAddress, lat, lng, ...(seatsErr ? {} : { layout, seats }) }
+    setSession(next)
+    // 公開中なら、お客さんの画面の店名・場所もすぐ直す
+    if (liveStatus) {
+      const base = { store_name: next.name, area: next.area, genre: next.genre, map_url: routeUrl(next), lat: next.lat, lng: next.lng }
+      const res = await supabase.from('live_statuses').update({ ...base, address: next.address || null, access: next.access || null }).eq('id', liveStatus.id).select().single()
+      const row = res.error ? (await supabase.from('live_statuses').update(base).eq('id', liveStatus.id).select().single()).data : res.data
+      if (row) setLiveStatus(row)
+    }
     setGeocoding(false)
     setSaveNotice(true)
     setTimeout(() => setSaveNotice(false), 3000)
