@@ -38,6 +38,15 @@ function timeLabel(t: string) {
   return h >= 24 ? `翌${h - 24}:${String(m).padStart(2, '0')}` : t
 }
 
+// GoogleマップのURLを入れていなくても、店名と住所から「経路を見る」のリンクを作る
+function routeUrl(st: any): string {
+  if (st?.mapUrl) return st.mapUrl
+  const q = [st?.name, st?.address].filter(Boolean).join(' ')
+  if (st?.address) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`
+  if (st?.lat && st?.lng) return `https://www.google.com/maps/search/?api=1&query=${st.lat},${st.lng}`
+  return ''
+}
+
 function parseSeats(v: string): number | null {
   const n = parseInt(String(v).replace(/[^0-9０-９]/g, '').replace(/[０-９]/g, d => String('０１２３４５６７８９'.indexOf(d))), 10)
   return n >= 1 && n <= 1000 ? n : null
@@ -323,7 +332,7 @@ export default function StorePage() {
       store_name: session.name,
       area: session.area,
       genre: session.genre || 'izakaya',
-      map_url: session.mapUrl || '',
+      map_url: routeUrl(session),
       lat: session.lat || null,
       lng: session.lng || null,
       photo_url: session.storePhotoUrl || null,
@@ -394,7 +403,7 @@ export default function StorePage() {
       store_name: session.name,
       area: session.area,
       genre: session.genre || 'izakaya',
-      map_url: session.mapUrl || '',
+      map_url: routeUrl(session),
       lat: session.lat || null,
       lng: session.lng || null,
       photo_url: session.storePhotoUrl || null,
@@ -539,6 +548,7 @@ export default function StorePage() {
     if (!session) return
     setInfoErr('')
     if (!parseSeats(regSeats)) { setInfoErr('お店の席数を数字で入力してください（だいたいで大丈夫です）'); return }
+    if (!regAddress.trim() && !regMapUrl.trim()) { setInfoErr('住所を入力してください'); return }
     setGeocoding(true)
 
     let lat = session.lat || null
@@ -770,6 +780,12 @@ export default function StorePage() {
                 {seatsMsg && <div style={{fontSize:12,color:'#ef4444',marginTop:8}}>{seatsMsg}</div>}
               </div>
             )}
+            {!session?.address && !session?.mapUrl && (
+              <div style={{background:'#fff7ed',borderRadius:14,border:'1.5px solid #fdba74',padding:'12px 14px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}>
+                <div style={{flex:1,fontSize:12,color:'#666',lineHeight:1.7}}><b style={{color:'#333'}}>お店の住所がまだありません</b><br/>住所がないと、お客さんの画面に「経路を見る」が出ません。</div>
+                <button onClick={()=>setTab('register')} style={{flex:'none',padding:'10px 14px',background:'#f97316',color:'#fff',border:'none',borderRadius:10,fontSize:13,fontWeight:700,cursor:'pointer'}}>住所を入れる</button>
+              </div>
+            )}
             {!photoUrl && (
               <div style={{background:'#fff',borderRadius:14,border:'1px solid rgba(0,0,0,0.08)',padding:'12px 14px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}>
                 <div style={{flex:1,fontSize:12,color:'#666',lineHeight:1.7}}><b style={{color:'#333'}}>お店の写真がまだありません</b><br/>写真があると、お客さんの画面で目に留まりやすくなります。</div>
@@ -866,7 +882,7 @@ export default function StorePage() {
           <div>
             <div style={{background:'#fff',borderRadius:18,border:'1px solid rgba(0,0,0,0.08)',padding:20,marginBottom:14}}>
               <div style={{fontSize:11,fontWeight:500,color:'#888',textTransform:'uppercase',letterSpacing:'0.08em',marginBottom:14}}>基本情報</div>
-              {([['店舗名',regStoreName,setRegStoreName,'例：居酒屋 むらさき'],['エリア',regStoreArea,setRegStoreArea,'例：梅田'],['最寄り駅・徒歩分数',regAccess,setRegAccess,'例：梅田駅 徒歩2分'],['GoogleマップURL',regMapUrl,setRegMapUrl,'https://maps.app.goo.gl/xxxx']] as [string,string,any,string][]).map(([label,val,setter,ph]) => (
+              {([['店舗名',regStoreName,setRegStoreName,'例：居酒屋 むらさき'],['エリア',regStoreArea,setRegStoreArea,'例：梅田'],['最寄り駅・徒歩分数',regAccess,setRegAccess,'例：梅田駅 徒歩2分']] as [string,string,any,string][]).map(([label,val,setter,ph]) => (
                 <div key={label} style={{marginBottom:14}}>
                   <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>{label}</label>
                   <input value={val} onChange={e=>setter(e.target.value)} placeholder={ph} list={label==='エリア'?'area-list':undefined}
@@ -886,10 +902,20 @@ export default function StorePage() {
                 <div style={{fontSize:11,color:'#888',marginTop:4}}>必須。お店の大きさに合わせて「余裕あり／空きあり／残りわずか」を決めるのに使います</div>
               </div>
               <div style={{marginBottom:0}}>
-                <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>住所（近い順の並べ替えに使用）</label>
+                <label style={{fontSize:12,color:'#888',display:'block',marginBottom:6}}>住所</label>
                 <input value={regAddress} onChange={e=>setRegAddress(e.target.value)} placeholder="例：大阪府大阪市北区梅田1-1-1"
                   style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,boxSizing:'border-box'}}/>
-                <div style={{fontSize:11,color:'#888',marginTop:4}}>住所を入力すると保存時に自動でGPS座標を取得します</div>
+                <div style={{fontSize:11,color:'#888',marginTop:4,lineHeight:1.6}}>必須。お客さんの画面の「経路を見る」（Googleマップ）と、近い順の並べ替えに使います。</div>
+                {(regAddress || regMapUrl) && (
+                  <a href={routeUrl({ name: regStoreName, address: regAddress, mapUrl: regMapUrl })} target="_blank" rel="noreferrer"
+                    style={{display:'inline-block',marginTop:8,fontSize:12,color:'#f97316',fontWeight:700}}>Googleマップで場所を確かめる</a>
+                )}
+                <details style={{marginTop:12}}>
+                  <summary style={{fontSize:12,color:'#888',cursor:'pointer'}}>場所がずれるときは、GoogleマップのURLを入れる</summary>
+                  <div style={{fontSize:11,color:'#888',lineHeight:1.7,margin:'8px 0'}}>Googleマップでお店を開き、「共有」→「リンクをコピー」で出てくるURLを貼ってください。入れると、こちらが優先されます。</div>
+                  <input value={regMapUrl} onChange={e=>setRegMapUrl(e.target.value)} placeholder="https://maps.app.goo.gl/xxxx"
+                    style={{width:'100%',padding:'10px 13px',border:'1px solid rgba(0,0,0,0.08)',borderRadius:10,fontSize:14,boxSizing:'border-box'}}/>
+                </details>
               </div>
             </div>
 
