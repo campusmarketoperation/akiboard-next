@@ -360,6 +360,7 @@ export default function Home() {
                     📍 経路を見る（Googleマップ）
                   </a>
                 )}
+                <a href={`/s/${detail.store_code}`} style={{display:'block',textAlign:'center',marginTop:10,fontSize:13,color:'#c2410c',fontWeight:700}}>このお店のページを開く（共有・ブックマーク用）</a>
                 <div style={{fontSize:11,color:'#999',marginTop:12,lineHeight:1.7}}>空き状況はお店が出している目安です。予約はできません。直接お店へ向かってください。</div>
               </div>
             </div>

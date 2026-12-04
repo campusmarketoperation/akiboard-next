@@ -172,6 +172,54 @@ function SeatEditor({ value, onChange }: { value: Seat[]; onChange: (v: Seat[]) 
   )
 }
 
+// お店の専用ページ（akiboard.jp/s/店舗コード）を、お店のお客さんに教えるためのカード
+function ShareCard({ code, name }: { code: string; name: string }) {
+  const url = `https://www.akiboard.jp/s/${code}`
+  const [open, setOpen] = useState(false)
+  const [qr, setQr] = useState('')
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!open || qr) return
+    import('qrcode').then(m => m.toDataURL(url, { width: 600, margin: 1, color: { dark: '#231d19', light: '#ffffff' } })).then(setQr).catch(() => {})
+  }, [open, qr, url])
+  async function copy() {
+    try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch {}
+  }
+  return (
+    <div style={{background:'#fff',borderRadius:14,border:'1px solid rgba(0,0,0,0.08)',padding:'12px 14px',marginBottom:14}}>
+      <button onClick={()=>setOpen(!open)} aria-expanded={open} style={{width:'100%',display:'flex',justifyContent:'space-between',alignItems:'center',background:'none',border:'none',padding:0,cursor:'pointer',textAlign:'left'}}>
+        <span>
+          <span style={{display:'block',fontSize:13,fontWeight:700,color:'#333'}}>お店のページをお客さんに教える</span>
+          <span style={{display:'block',fontSize:11,color:'#888',marginTop:2}}>Instagram のプロフィールや店頭のQRから、いまの空きを見てもらえます</span>
+        </span>
+        <span style={{fontSize:18,color:'#f97316',flex:'none',marginLeft:8}}>{open ? '−' : '＋'}</span>
+      </button>
+      {open && (
+        <div style={{marginTop:12}}>
+          <div style={{display:'flex',gap:6}}>
+            <input readOnly value={url} onFocus={e=>e.currentTarget.select()} aria-label="お店のページのURL"
+              style={{flex:1,minWidth:0,padding:'9px 10px',border:'1px solid rgba(0,0,0,0.12)',borderRadius:10,fontSize:13,background:'#faf7f2'}}/>
+            <button onClick={copy} style={{flex:'none',padding:'0 14px',background:'#f97316',color:'#fff',border:'none',borderRadius:10,fontSize:13,fontWeight:700,cursor:'pointer'}}>{copied ? 'コピーしました' : 'コピー'}</button>
+          </div>
+          <ol style={{fontSize:12,color:'#555',lineHeight:1.8,margin:'10px 0 0',paddingLeft:18}}>
+            <li>Instagram の「プロフィールを編集」→「リンク」に貼ると、フォロワーがいつでも空きを見られます。</li>
+            <li>「今日空いてます」の投稿やストーリーズにも、このリンクを添えてください。</li>
+            <li>店頭や入口にQRを貼っておくと、通りがかった人が空きを確かめられます。</li>
+          </ol>
+          <div style={{display:'flex',alignItems:'center',gap:12,marginTop:12}}>
+            {qr ? <img src={qr} alt={`${name}のページのQRコード`} style={{width:96,height:96,borderRadius:8,border:'1px solid #eee'}}/> : <div style={{width:96,height:96,borderRadius:8,background:'#f5f4f0'}}/>}
+            <div style={{display:'flex',flexDirection:'column',gap:6,flex:1}}>
+              <a href={`/s/${code}/poster`} target="_blank" rel="noreferrer" style={{textAlign:'center',padding:'9px 10px',background:'#231d19',color:'#fff',borderRadius:10,fontSize:13,fontWeight:700,textDecoration:'none'}}>店頭用のポップを印刷する</a>
+              {qr && <a href={qr} download={`akiboard-${code}-qr.png`} style={{textAlign:'center',padding:'8px 10px',border:'1px solid rgba(0,0,0,0.12)',color:'#444',borderRadius:10,fontSize:12,textDecoration:'none'}}>QRの画像を保存</a>}
+              <a href={`/s/${code}`} target="_blank" rel="noreferrer" style={{textAlign:'center',fontSize:12,color:'#f97316'}}>お客さんからの見え方を確かめる</a>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function StorePage() {
   const [screen, setScreen] = useState<'loading'|'login'|'register'|'verify'|'complete'|'app'>('loading')
   const [session, setSession] = useState<any>(null)
@@ -190,7 +238,7 @@ export default function StorePage() {
   const [billing, setBilling] = useState<any>(undefined) // undefined=読み込み中, null=請求テーブル未設定
   const [billingBusy, setBillingBusy] = useState(false)
   const [billingMsg, setBillingMsg] = useState('')
-  const [stats, setStats] = useState<{ todayView: number; todayRoute: number; weekView: number; weekRoute: number } | null>(null)
+  const [stats, setStats] = useState<{ todayView: number; todayRoute: number; weekView: number; weekRoute: number; weekPage?: number } | null>(null)
   const [publishErr, setPublishErr] = useState('')
 
   // ログインフォーム（Supabase Auth：メールアドレス＋パスワード）
@@ -617,10 +665,11 @@ export default function StorePage() {
       return count || 0
     }
     try {
-      const [todayView, todayRoute, weekView, weekRoute] = await Promise.all([
+      const [todayView, todayRoute, weekView, weekRoute, weekPage] = await Promise.all([
         count('view', todayStart), count('route', todayStart), count('view', weekStart), count('route', weekStart),
+        count('page', weekStart).catch(() => 0),
       ])
-      setStats({ todayView, todayRoute, weekView, weekRoute })
+      setStats({ todayView, todayRoute, weekView, weekRoute, weekPage })
     } catch {
       setStats(null)
     }
@@ -927,7 +976,7 @@ export default function StorePage() {
               <div style={{background:'#fff',borderRadius:14,border:'1px solid rgba(0,0,0,0.08)',padding:'12px 14px',marginBottom:14}}>
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:8}}>
                   <span style={{fontSize:13,fontWeight:700,color:'#333'}}>お客さんの反響</span>
-                  <span style={{fontSize:11,color:'#999'}}>直近7日：表示 {stats.weekView}回・経路 {stats.weekRoute}回</span>
+                  <span style={{fontSize:11,color:'#999'}}>直近7日：表示 {stats.weekView}回・経路 {stats.weekRoute}回・お店のページ {stats.weekPage ?? 0}回</span>
                 </div>
                 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
                   <div style={{background:'#fff7ed',borderRadius:10,padding:'10px 12px'}}>
@@ -941,6 +990,8 @@ export default function StorePage() {
                 </div>
               </div>
             )}
+
+            {session && <ShareCard code={session.code} name={session.name}/>}
 
             {showHomeTip && (
               <div style={{background:'#fff7ed',border:'1px solid #fed7aa',borderRadius:14,padding:'12px 14px',marginBottom:14,fontSize:12,color:'#9a3412',lineHeight:1.7,position:'relative'}}>
